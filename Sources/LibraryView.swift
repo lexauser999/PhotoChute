@@ -92,6 +92,11 @@ struct ScopeView: View {
 struct ScopeGrid: View {
     @ObservedObject var model: GalleryModel
     let scope: Scope
+    /// Given when the order is already decided, as in an open deck.
+    var ids: [String]?
+    var focus: String?
+    /// Turns the grid into a way to go somewhere, without its own review button.
+    var onPick: ((Item) -> Void)?
     @State private var items: [Item]?
     @State private var isSelecting = false
     @State private var selected: Set<String> = []
@@ -104,7 +109,8 @@ struct ScopeGrid: View {
                 } else {
                     GridView(
                         model: model, items: items, hasMonths: scope == .all, bottomSpace: 84,
-                        isSelecting: $isSelecting, selected: $selected, scope: scope
+                        isSelecting: $isSelecting, selected: $selected, scope: scope,
+                        focus: focus, onPick: onPick
                     )
                     .ignoresSafeArea()
                     bar(items)
@@ -113,13 +119,13 @@ struct ScopeGrid: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.canvas.ignoresSafeArea())
-        .task(id: model.version) { items = model.items(in: scope) }
+        .task(id: model.version) { items = ids?.compactMap { model.item($0) } ?? model.items(in: scope) }
         .toolbar {
-            ToolbarItem(placement: scope == .all ? .navigationBarLeading : .navigationBarTrailing) {
+            ToolbarItem(placement: scope == .all && onPick == nil ? .navigationBarLeading : .navigationBarTrailing) {
                 Button(isSelecting ? "Done" : "Select") { endOrStart() }
                     .accessibilityIdentifier("select")
             }
-            if scope != .all {
+            if scope != .all || onPick != nil {
                 ToolbarItem(placement: .navigationBarTrailing) { ChuteButton(model: model) }
             }
         }
@@ -145,7 +151,7 @@ struct ScopeGrid: View {
                     Image(systemName: "heart").frame(width: 44, height: 44)
                 }
                 .accessibilityLabel("Favourite")
-                Button { model.set(.chute, for: chosen); endOrStart() } label: {
+                Button { model.setQueued(true, for: chosen); endOrStart() } label: {
                     Label("Chute", systemImage: "tray.and.arrow.down.fill")
                         .font(.headline).lineLimit(1).fixedSize()
                         .foregroundColor(.black).padding(.horizontal, 16).frame(minHeight: 44)
@@ -159,19 +165,58 @@ struct ScopeGrid: View {
             .padding(8)
             .background(.ultraThinMaterial, in: Capsule())
             .padding(12)
-        } else {
-            let left = items.lazy.filter { model.decision(for: $0.id) == nil }.count
-            if left > 0 {
-                Button { model.review(scope) } label: {
-                    Label("Review \(itemCount(left))", systemImage: "rectangle.stack.fill")
-                        .font(.headline.monospacedDigit()).foregroundColor(.black)
-                        .padding(.horizontal, 24).frame(minHeight: 52)
+        } else if onPick == nil {
+            Button { model.review(scope) } label: {
+                Label("Review \(itemCount(items.count))", systemImage: "rectangle.stack.fill")
+                    .font(.headline.monospacedDigit()).foregroundColor(.black)
+                    .padding(.horizontal, 24).frame(minHeight: 52)
+            }
+            .buttonStyle(TileButtonStyle(fill: .white, radius: 26))
+            .shadow(color: .black.opacity(0.4), radius: 12, y: 4)
+            .padding(.bottom, 16)
+            .accessibilityIdentifier("reviewThese")
+        }
+    }
+}
+
+/// The gallery behind a title: tap an item to go to it.
+struct JumpSheet: View {
+    let model: GalleryModel
+    let scope: Scope
+    var ids: [String]?
+    let current: String?
+    let onPick: (Item) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ScopeGrid(model: model, scope: scope, ids: ids, focus: current) {
+                onPick($0)
+                dismiss()
+            }
+            .navigationTitle(scope.title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button { dismiss() } label: { Image(systemName: "xmark") }
+                        .accessibilityLabel("Close")
+                        .accessibilityIdentifier("closeJump")
                 }
-                .buttonStyle(TileButtonStyle(fill: .white, radius: 26))
-                .shadow(color: .black.opacity(0.4), radius: 12, y: 4)
-                .padding(.bottom, 16)
-                .accessibilityIdentifier("reviewThese")
             }
         }
+        .preferredColorScheme(.dark)
+    }
+}
+
+/// A title that opens its gallery.
+struct JumpTitle: View {
+    let text: String
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Text(text).lineLimit(1).minimumScaleFactor(0.7)
+            Image(systemName: "chevron.down").font(.caption2.bold()).opacity(0.7)
+        }
+        .font(.headline)
     }
 }

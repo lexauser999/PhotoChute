@@ -13,71 +13,37 @@ final class ReviewStateTests: XCTestCase {
         try? FileManager.default.removeItem(at: store.url.deletingLastPathComponent())
     }
 
-    func testDecisions() {
+    func testQueueAndPutBack() {
         var state = ReviewState()
-        state.set(.keep, for: "a")
-        state.set(.chute, for: "b")
-        state.set(.chute, for: "c")
-        XCTAssertEqual(state.kept, ["a"])
-        XCTAssertEqual(state.chute, ["b", "c"])
-        XCTAssertEqual(state.history, ["a", "b", "c"])
-        XCTAssertEqual(state.decision(for: "a"), .keep)
-        XCTAssertEqual(state.decision(for: "b"), .chute)
-        XCTAssertNil(state.decision(for: "d"))
-    }
-
-    func testChangingADecisionNeverLeavesAPhotoInBothPlaces() {
-        var state = ReviewState()
-        state.set(.chute, for: "a")
-        state.set(.keep, for: "a")
-        XCTAssertEqual(state.kept, ["a"])
-        XCTAssertEqual(state.chute, [])
-        XCTAssertEqual(state.history, ["a"])
-        XCTAssertEqual(state.decision(for: "a"), .keep)
-    }
-
-    func testClearingADecision() {
-        var state = ReviewState()
-        state.set(.keep, for: "a")
-        state.set(.chute, for: "b")
-        state.set(nil, for: "b")
-        XCTAssertNil(state.decision(for: "b"))
-        XCTAssertEqual(state.history, ["a"])
-        state.set(nil, for: "a")
-        XCTAssertEqual(state, ReviewState())
+        state.setQueued(true, "a")
+        state.setQueued(true, "b")
+        state.setQueued(true, "a")
+        XCTAssertEqual(state.chute, ["a", "b"])
+        XCTAssertTrue(state.isQueued("a"))
+        state.setQueued(false, "a")
+        state.setQueued(false, "unknown")
+        XCTAssertEqual(state.chute, ["b"])
+        XCTAssertFalse(state.isQueued("a"))
     }
 
     func testMarkDeletedRemovesOnlyThosePhotos() {
         var state = ReviewState()
-        state.set(.keep, for: "a")
-        state.set(.chute, for: "b")
-        state.set(.chute, for: "c")
-        state.markDeleted(["b"], bytes: 500)
+        state.setQueued(true, "a")
+        state.setQueued(true, "b")
+        state.markDeleted(["a"], bytes: 500)
         XCTAssertEqual(state.deletedCount, 1)
         XCTAssertEqual(state.deletedBytes, 500)
-        XCTAssertEqual(state.kept, ["a"])
-        XCTAssertEqual(state.chute, ["c"])
-        XCTAssertNil(state.decision(for: "b"))
-        XCTAssertEqual(state.history, ["a", "c"])
-    }
-
-    func testHistoryLimitKeepsAllDecisions() {
-        var state = ReviewState()
-        let total = ReviewState.historyLimit + 10
-        for i in 0..<total { state.set(.keep, for: "\(i)") }
-        XCTAssertEqual(state.history.count, ReviewState.historyLimit)
-        XCTAssertEqual(state.history.last, "\(total - 1)")
-        XCTAssertEqual(state.kept.count, total)
+        XCTAssertEqual(state.chute, ["b"])
+        XCTAssertFalse(state.isQueued("a"))
     }
 
     func testSaveAndReload() throws {
         var state = ReviewState()
-        state.set(.keep, for: "a")
-        state.set(.chute, for: "b")
+        state.setQueued(true, "a")
         try store.save(state)
         let loaded = store.load()
         XCTAssertEqual(loaded.state, state)
-        XCTAssertEqual(loaded.state.decision(for: "b"), .chute)
+        XCTAssertTrue(loaded.state.isQueued("a"))
         XCTAssertFalse(loaded.recovered)
     }
 
@@ -99,77 +65,91 @@ final class ReviewStateTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: files[0]), Data("not json".utf8))
     }
 
-    /// The exact shapes written by versions 0.1 and 0.2.
+    /// The exact shapes written by versions 0.1, 0.2 and 1.0. The chute must survive an update.
     func testFilesFromEarlierVersionsStillLoad() throws {
         for (json, deleted) in [
             (#"{"kept":["a"],"chute":["b"],"history":["a","b"]}"#, 0),
             (#"{"kept":["a"],"chute":["b"],"history":["a","b"],"deletedCount":7}"#, 7),
+            (#"{"kept":["a"],"chute":["b"],"history":["a","b"],"deletedCount":7,"deletedBytes":900}"#, 7),
         ] {
             try store.save(ReviewState())
             try Data(json.utf8).write(to: store.url)
             let loaded = store.load()
             XCTAssertFalse(loaded.recovered)
-            XCTAssertEqual(loaded.state.decision(for: "a"), .keep)
-            XCTAssertEqual(loaded.state.decision(for: "b"), .chute)
-            XCTAssertEqual(loaded.state.history, ["a", "b"])
+            XCTAssertEqual(loaded.state.chute, ["b"])
+            XCTAssertTrue(loaded.state.isQueued("b"))
+            XCTAssertFalse(loaded.state.isQueued("a"))
             XCTAssertEqual(loaded.state.deletedCount, deleted)
         }
     }
 }
 
 final class DeckTests: XCTestCase {
-    private func deck(passed: [String] = [], _ upcoming: String...) -> Deck {
-        Deck(scope: .all, passed: passed, upcoming: upcoming)
+    private var queued: Set<String> = []
+    private func isQueued(_ id: String) -> Bool { queued.contains(id) }
+    private func deck(_ ids: String..., from: String? = nil) -> Deck {
+        Deck(scope: .all, ids: ids, from: from, isQueued: isQueued)
     }
 
     func testForwardAndBack() {
         var deck = deck("a", "b")
         XCTAssertNil(deck.goBack())
-        deck.advance()
+        deck.advance(isQueued: isQueued)
         XCTAssertEqual(deck.current, "b")
         XCTAssertEqual(deck.previous, "a")
-        XCTAssertEqual(Array(deck.reviewed), ["a"])
-        deck.advance()
-        deck.advance()
+        deck.advance(isQueued: isQueued)
+        deck.advance(isQueued: isQueued)
         XCTAssertNil(deck.current)
-        XCTAssertEqual(deck.left, 0)
+        XCTAssertEqual(deck.upcoming(5, isQueued: isQueued), [])
         XCTAssertEqual(deck.goBack(), "b")
         XCTAssertEqual(deck.goBack(), "a")
         XCTAssertNil(deck.goBack())
-        XCTAssertEqual(deck.left, 2)
+        XCTAssertFalse(deck.hasMoved)
     }
 
-    func testGoingBackBeforeTheSession() {
-        var deck = deck(passed: ["x", "y"], "a")
-        XCTAssertEqual(deck.total, 1)
-        XCTAssertEqual(deck.goBack(), "y")
-        XCTAssertEqual(deck.total, 2)
-        XCTAssertEqual(Array(deck.reviewed), [])
-        XCTAssertEqual(Array(deck.upcoming(5)), ["y", "a"])
-    }
-
-    func testDecisionsMadeElsewhere() {
-        var deck = deck("a", "b", "c")
-        deck.markPassed("b")
-        XCTAssertEqual(deck.current, "a")
-        XCTAssertEqual(deck.previous, "b")
-        XCTAssertEqual(deck.left, 2)
-        deck.bringBack("b")
+    func testQueuedItemsAreSkipped() {
+        queued = ["a", "c", "d"]
+        var deck = deck("a", "b", "c", "d", "e")
         XCTAssertEqual(deck.current, "b")
-        XCTAssertEqual(deck.left, 3)
-        deck.markPassed("unknown")
-        deck.bringBack("unknown")
-        XCTAssertEqual(deck.ids, ["b", "a", "c"])
+        XCTAssertEqual(deck.upcoming(5, isQueued: isQueued), ["b", "e"])
+        deck.advance(isQueued: isQueued)
+        XCTAssertEqual(deck.current, "e")
+        XCTAssertEqual(deck.goBack(), "b", "Back is what was last seen, not a skipped item")
+        XCTAssertEqual(deck.previous, "a")
+    }
+
+    func testAllQueuedStartsAtTheEnd() {
+        queued = ["a", "b"]
+        XCTAssertNil(deck("a", "b").current)
+        XCTAssertEqual(deck("a", "b", from: "b").current, "b")
+    }
+
+    func testJumping() {
+        queued = ["c"]
+        var deck = deck("a", "b", "c", "d")
+        deck.advance(isQueued: isQueued)
+        XCTAssertTrue(deck.jump(to: "b"))
+        XCTAssertEqual(deck.previous, "a")
+        XCTAssertTrue(deck.hasMoved, "Going to the current item changes nothing")
+        XCTAssertTrue(deck.jump(to: "c"), "A queued item can be opened on purpose")
+        XCTAssertEqual(deck.current, "c")
+        XCTAssertEqual(deck.previous, "b")
+        XCTAssertFalse(deck.jump(to: "unknown"))
+        XCTAssertTrue(deck.jump(to: "a"))
+        XCTAssertNil(deck.previous)
     }
 
     func testDeletedPhotosDisappear() {
-        var deck = deck(passed: ["x"], "a", "b", "c")
-        deck.advance()
-        deck.keepOnly { $0 != "a" && $0 != "c" }
-        XCTAssertEqual(deck.ids, ["x", "b"])
-        XCTAssertEqual(deck.current, "b")
-        XCTAssertEqual(deck.previous, "x")
-        XCTAssertEqual(Array(deck.reviewed), [])
+        queued = ["d"]
+        var deck = deck("a", "b", "c", "d", "e")
+        deck.advance(isQueued: isQueued)
+        deck.advance(isQueued: isQueued)
+        deck.keepOnly({ $0 != "b" }, isQueued: isQueued)
+        XCTAssertEqual(deck.current, "c")
+        XCTAssertEqual(deck.previous, "a")
+        deck.keepOnly({ $0 != "c" }, isQueued: isQueued)
+        XCTAssertEqual(deck.ids, ["a", "d", "e"])
+        XCTAssertEqual(deck.current, "e")
     }
 }
 
@@ -207,11 +187,9 @@ final class SwipeRuleTests: XCTestCase {
 }
 
 final class LibraryTests: XCTestCase {
-    func testMonthOrderAndKey() {
+    func testMonthOrder() {
         let months = [Month(year: 2024, month: 2), .undated, Month(year: 2023, month: 12)]
         XCTAssertEqual(months.sorted(), [.undated, Month(year: 2023, month: 12), Month(year: 2024, month: 2)])
-        for month in months { XCTAssertEqual(Month(key: month.key), month) }
-        XCTAssertNil(Month(key: "nonsense"))
     }
 
     func testCategories() {
@@ -228,17 +206,60 @@ final class LibraryTests: XCTestCase {
     }
 
     func testStats() {
+        let june = Month(year: 2024, month: 6)
+        func info(
+            _ id: String, _ month: Month, day: Int = 1, at time: TimeInterval = 0, kind: MediaInfo.Kind = .photo
+        ) -> MediaInfo {
+            var info = MediaInfo(id: id, date: Date(timeIntervalSince1970: time), month: month, day: day, kind: kind)
+            info.hour = 9
+            info.weekday = 7
+            return info
+        }
+        var long = info("a", Month(year: 2022, month: 1), at: 5, kind: .video)
+        long.duration = 60
+        var screenshot = info("e", june, at: 20)
+        screenshot.isScreenCapture = true
         let infos = [
-            MediaInfo(id: "a", month: Month(year: 2022, month: 1), kind: .video),
-            MediaInfo(id: "b", month: Month(year: 2024, month: 1), kind: .video),
-            MediaInfo(id: "c", month: Month(year: 2024, month: 5)),
-            MediaInfo(id: "d"),
+            long, info("b", june, day: 3, at: 10), info("c", june, day: 3, at: 11), screenshot, MediaInfo(id: "d"),
         ]
-        let stats = LibraryStats(infos, sizes: ["a": 10, "b": 30, "c": 5])
-        XCTAssertEqual(stats.counts, [.videos: 2, .photos: 2])
+        let stats = LibraryStats(
+            infos, sizes: ["a": 10, "b": 30, "c": 5], series: ["b", "c"],
+            now: Date(timeIntervalSince1970: 400 * 86_400))
+        XCTAssertEqual(stats.groups[.videos], .init(count: 1, bytes: 10))
+        XCTAssertEqual(stats.groups[.photos], .init(count: 3, bytes: 35))
         XCTAssertEqual(stats.totalBytes, 45)
-        XCTAssertEqual(stats.largestVideos.map(\.id), ["b", "a"])
+        XCTAssertEqual(stats.largest, ["b", "a", "c"])
         XCTAssertEqual(stats.years.map(\.year), [2022, 2023, 2024])
-        XCTAssertEqual(stats.years.map(\.count), [1, 0, 2])
+        XCTAssertEqual(stats.years.map(\.total.count), [1, 0, 3])
+        XCTAssertEqual(stats.largestMonths.map(\.month), [june, Month(year: 2022, month: 1)])
+        XCTAssertEqual(stats.series, .init(count: 2, bytes: 35))
+        XCTAssertEqual(stats.oldScreenshots.count, 1)
+        XCTAssertEqual(stats.hours[9], 4)
+        XCTAssertEqual(stats.weekdays, [0, 0, 0, 0, 0, 0, 4])
+        XCTAssertEqual(stats.busiestDay?.day, 3)
+        XCTAssertEqual(stats.busiestDay?.count, 2)
+        XCTAssertEqual(stats.oldest?.id, "a")
+        XCTAssertEqual(stats.longestVideo?.id, "a")
+        XCTAssertEqual(stats.perActiveMonth, 2)
+    }
+
+    func testStatsOfAnEmptyLibrary() {
+        let stats = LibraryStats([], sizes: [:])
+        XCTAssertEqual(stats.totalBytes, 0)
+        XCTAssertEqual(stats.perActiveMonth, 0)
+        XCTAssertTrue(stats.years.isEmpty && stats.largestMonths.isEmpty)
+        XCTAssertNil(stats.busiestDay)
+    }
+
+    func testQuickSeries() {
+        func photo(_ id: String, _ time: TimeInterval, kind: MediaInfo.Kind = .photo) -> MediaInfo {
+            MediaInfo(id: id, date: Date(timeIntervalSince1970: time), kind: kind)
+        }
+        let infos = [
+            photo("a", 100), photo("b", 98), photo("video", 97, kind: .video), photo("c", 96),
+            photo("alone", 50), MediaInfo(id: "undated"), photo("d", 10), photo("e", 7),
+        ]
+        XCTAssertEqual(QuickSeries.ids(in: infos), ["a", "b", "c", "d", "e"])
+        XCTAssertEqual(QuickSeries.ids(in: []), [])
     }
 }

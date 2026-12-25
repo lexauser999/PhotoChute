@@ -75,7 +75,7 @@ struct ChuteView: View {
         .accessibilityLabel(item.spoken)
         .accessibilityIdentifier("chuteItem")
         .overlay(alignment: .topTrailing) {
-            Button { withAnimation { model.set(nil, for: [item]) } } label: {
+            Button { withAnimation { model.setQueued(false, for: [item]) } } label: {
                 Image(systemName: "arrow.uturn.backward")
                     .font(.footnote.bold()).foregroundColor(.white)
                     .frame(width: 28, height: 28).background(.black.opacity(0.65), in: Circle())

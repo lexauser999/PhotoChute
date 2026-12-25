@@ -10,6 +10,10 @@ struct MediaInfo: Hashable {
     var date: Date?
     var month: Month = .undated
     var day = 0
+    /// 0 to 23.
+    var hour = 0
+    /// 1 is Sunday.
+    var weekday = 0
     var kind = Kind.photo
     var duration: Double = 0
     var isFavourite = false
@@ -48,6 +52,9 @@ enum Category: String, CaseIterable, Identifiable {
 /// A part of the library that can be browsed or reviewed.
 enum Scope: Hashable {
     case all, random, longestVideos
+    /// Everything, largest file first.
+    case largest
+    case quickSeries, oldScreenshots
     case month(Month)
     case category(Category)
     case album(id: String, title: String)

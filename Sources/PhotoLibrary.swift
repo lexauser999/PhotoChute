@@ -10,10 +10,12 @@ struct Item: Identifiable {
         self.asset = asset
         var info = MediaInfo(id: asset.localIdentifier)
         if let date = asset.creationDate {
-            let parts = calendar.dateComponents([.year, .month, .day], from: date)
+            let parts = calendar.dateComponents([.year, .month, .day, .hour, .weekday], from: date)
             info.date = date
             info.month = Month(year: parts.year ?? 0, month: parts.month ?? 0)
             info.day = parts.day ?? 0
+            info.hour = parts.hour ?? 0
+            info.weekday = parts.weekday ?? 0
         }
         let traits = asset.mediaSubtypes
         if asset.mediaType == .video {
@@ -70,6 +72,8 @@ enum PhotoLibrary {
         var indexByID: [String: Int] = [:]
         var months: [Month: Summary] = [:]
         var categories: [Category: Summary] = [:]
+        /// Items taken within seconds of each other.
+        var series: [String] = []
     }
 
     static func fetch() async -> PHFetchResult<PHAsset> {
@@ -97,6 +101,7 @@ enum PhotoLibrary {
                 contents.categories[category, default: Summary()].add(item)
             }
         }
+        contents.series = QuickSeries.ids(in: contents.items.map(\.info))
         return contents
     }
 

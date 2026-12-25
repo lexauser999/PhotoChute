@@ -15,7 +15,7 @@ final class PhotoChuteUITests: XCTestCase {
             app.buttons["welcomeContinue"].tap()
             tapSystemButton(["Allow Full Access", "Allow Access to All Photos"])
         }
-        XCTAssertTrue(app.buttons["continueReview"].waitForExistence(timeout: 30), app.debugDescription)
+        XCTAssertTrue(app.buttons["latestMonth"].waitForExistence(timeout: 30), app.debugDescription)
     }
 
     func test1Swiping() {
@@ -24,60 +24,86 @@ final class PhotoChuteUITests: XCTestCase {
         snapshot("1-review-months")
         app.swipeDown()
         openDeck("pick-All items")
-        let total = left
+        let total = place.total
         XCTAssertGreaterThanOrEqual(total, 8)
+        expect(1, chute: 0)
+        XCTAssertTrue(sizeIsShown, "The file size shows next to the time")
         snapshot("2-deck")
 
         // Nothing to go back to, and down means nothing.
         photo.swipeRight()
         photo.swipeDown()
-        expect(left: total, chute: 0)
+        expect(1, chute: 0)
 
         let first = photo.label
         photo.swipeLeft()
-        expect(left: total - 1, chute: 0)
+        expect(2, chute: 0)
         photo.swipeRight()
-        expect(left: total, chute: 0)
+        expect(1, chute: 0)
         XCTAssertEqual(photo.label, first, "Swiping right brings back the same photo")
 
         photo.swipeLeft(velocity: .fast)
         photo.swipeUp(velocity: .fast)
-        expect(left: total - 2, chute: 1)
+        expect(3, chute: 1)
         app.buttons["delete"].tap()
         app.buttons["keep"].tap()
-        expect(left: total - 4, chute: 2)
+        expect(5, chute: 2)
         for _ in 0..<4 { app.buttons["undo"].tap() }
-        expect(left: total, chute: 0)
+        expect(1, chute: 0)
         XCTAssertEqual(photo.label, first)
 
         // A slow, short drag is a change of mind.
         let middle = photo.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         middle.press(forDuration: 0.05, thenDragTo: middle.withOffset(CGVector(dx: -60, dy: 0)),
                      withVelocity: .slow, thenHoldForDuration: 0.3)
-        expect(left: total, chute: 0)
+        expect(1, chute: 0)
 
-        // Decisions survive a restart, and so does going back.
+        // Only the chute is remembered. Everything else starts from the beginning.
+        app.buttons["keep"].tap()
         app.buttons["delete"].tap()
-        expect(left: total - 1, chute: 1)
+        expect(3, chute: 1)
         app.terminate()
         app.launchArguments = []
         app.launch()
         openDeck("pick-All items")
-        expect(left: total - 1, chute: 1)
-        app.buttons["undo"].tap()
-        expect(left: total, chute: 0)
+        expect(1, chute: 1)
+        XCTAssertEqual(photo.label, first)
+        app.buttons["keep"].tap()
+        expect(3, chute: 1)
     }
 
-    func test2MonthsAndFinishing() {
-        app.buttons["continueReview"].tap()
+    func test2MonthAndJumping() {
+        app.buttons["latestMonth"].tap()
         XCTAssertTrue(photo.waitForExistence(timeout: 10), app.debugDescription)
-        let total = left
-        for _ in 0..<total { app.buttons["keep"].tap() }
-        expect(left: 0, chute: 0)
-        snapshot("3-month-done")
+        let first = photo.label
+        let total = place.total
+        XCTAssertGreaterThanOrEqual(total, 3)
+        app.buttons["keep"].tap()
+        expect(2, chute: 0)
+
+        // The month at the top opens its gallery. Tapping an item there goes to it.
+        app.buttons["deckTitle"].tap()
+        let cells = app.cells.matching(identifier: "gridItem")
+        XCTAssertTrue(cells.firstMatch.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertEqual(cells.count, total)
+        snapshot("3-jump")
+        let target = cells.element(boundBy: total - 1).label
+        cells.element(boundBy: total - 1).tap()
+        expect(total, chute: 0)
+        XCTAssertEqual(photo.label, target)
+        app.buttons["delete"].tap()
+        XCTAssertTrue(app.staticTexts["1 item in the chute"].waitForExistence(timeout: 10))
+        snapshot("3-month-end")
+        app.buttons["undo"].tap()
+        expect(total, chute: 0)
+
+        // Reviewing a month again starts at its first item.
         app.buttons["closeDeck"].tap()
-        XCTAssertTrue(app.buttons["continueReview"].waitForExistence(timeout: 10))
-        snapshot("3-review-after")
+        XCTAssertTrue(app.buttons["latestMonth"].waitForExistence(timeout: 10))
+        app.buttons["latestMonth"].tap()
+        XCTAssertTrue(photo.waitForExistence(timeout: 10))
+        expect(1, chute: 0)
+        XCTAssertEqual(photo.label, first)
     }
 
     func test3LibraryAndViewer() {
@@ -91,6 +117,7 @@ final class PhotoChuteUITests: XCTestCase {
 
         // One chosen photo: look, favourite, info, chute.
         XCTAssertTrue(app.buttons["viewerChute"].waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(sizeIsShown)
         snapshot("6-viewer")
         app.buttons["info"].tap()
         XCTAssertTrue(app.navigationBars["Info"].waitForExistence(timeout: 10))
@@ -110,6 +137,16 @@ final class PhotoChuteUITests: XCTestCase {
         app.swipeLeft()
         sleep(1)
         XCTAssertNotEqual(app.descendants(matching: .any)["viewerDate"].firstMatch.label, before)
+
+        // The date at the top opens its month, to go straight to another item.
+        app.buttons["viewerDate"].tap()
+        XCTAssertTrue(app.buttons["closeJump"].waitForExistence(timeout: 10), app.debugDescription)
+        snapshot("6-viewer-month")
+        let first = app.cells.matching(identifier: "gridItem").allElementsBoundByIndex.first { $0.isHittable }
+        first?.tap()
+        XCTAssertTrue(app.buttons["viewerDate"].waitForExistence(timeout: 10))
+        sleep(1)
+        XCTAssertEqual(app.buttons["viewerDate"].label, before)
         app.buttons["closeViewer"].tap()
         XCTAssertTrue(app.buttons["chute"].firstMatch.waitForExistence(timeout: 10))
         sleep(1)
@@ -173,18 +210,25 @@ final class PhotoChuteUITests: XCTestCase {
 
     func test6Insights() {
         app.tabBars.buttons["Insights"].tap()
-        XCTAssertTrue(app.staticTexts["Largest videos"].waitForExistence(timeout: 30), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Largest files"].waitForExistence(timeout: 30), app.debugDescription)
         snapshot("13-insights")
-        app.swipeUp()
-        snapshot("13-insights-more")
+        for page in 1...4 {
+            app.swipeUp()
+            snapshot("13-insights-\(page)")
+        }
+        let bySize = app.buttons["allBySize"]
+        for _ in 0..<6 where !(bySize.exists && bySize.isHittable) { app.swipeDown(velocity: .slow) }
+        bySize.tap()
+        XCTAssertTrue(app.cells["gridItem"].firstMatch.waitForExistence(timeout: 10), app.debugDescription)
+        snapshot("13-by-size")
     }
 
     func test9EmptyingTheChute() {
         openDeck("pick-All items")
-        let total = left
+        let total = place.total
         app.buttons["delete"].tap()
         app.buttons["delete"].tap()
-        expect(left: total - 2, chute: 2)
+        expect(3, chute: 2)
 
         // Tapping looks at a photo. It doesn't put it back.
         chuteButton.tap()
@@ -196,16 +240,16 @@ final class PhotoChuteUITests: XCTestCase {
         XCTAssertTrue(app.buttons["emptyChute"].waitForExistence(timeout: 10))
         app.buttons["putBack"].firstMatch.tap()
         app.navigationBars["Chute"].buttons["Close"].tap()
-        expect(left: total - 1, chute: 1)
+        expect(3, chute: 1)
         app.buttons["delete"].tap()
-        expect(left: total - 2, chute: 2)
+        expect(4, chute: 2)
 
         // Refusing the system prompt keeps the chute.
         chuteButton.tap()
         app.buttons["emptyChute"].tap()
         tapSystemButton(["Don’t Allow", "Don't Allow", "Cancel"])
         app.navigationBars["Chute"].buttons["Close"].tap()
-        expect(left: total - 2, chute: 2)
+        expect(4, chute: 2)
 
         chuteButton.tap()
         app.buttons["emptyChute"].tap()
@@ -213,20 +257,32 @@ final class PhotoChuteUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["The chute is empty"].waitForExistence(timeout: 20), app.debugDescription)
         snapshot("15-emptied")
         app.navigationBars["Chute"].buttons["Close"].tap()
-        expect(left: total - 2, chute: 0)
+        expect(2, chute: 0)
+        XCTAssertEqual(place.total, total - 2)
 
-        // If they had not really been deleted, they would be back as unreviewed now.
+        // Really gone from the library, not just from this list.
         app.terminate()
         app.launch()
         openDeck("pick-All items")
-        expect(left: total - 2, chute: 0)
+        expect(1, chute: 0)
+        XCTAssertEqual(place.total, total - 2)
     }
 
     // MARK: Helpers
 
     /// Matched by name only, because its actions decide which element type iOS reports.
     private var photo: XCUIElement { app.descendants(matching: .any)["photo"].firstMatch }
-    private var left: Int { number(in: app.staticTexts["left"].label) }
+    /// Read from a label such as "June 2025, 3 of 12".
+    private var place: (current: Int, total: Int) {
+        let words = app.buttons["deckTitle"].label.split(separator: " ")
+        guard let of = words.lastIndex(of: "of"), of > 0, of + 1 < words.count else { return (-1, -1) }
+        return (number(in: String(words[of - 1])), number(in: String(words[of + 1])))
+    }
+    /// Shown inside a combined label in some places, so any element counts.
+    private var sizeIsShown: Bool {
+        app.descendants(matching: .any).matching(NSPredicate(format: "label MATCHES %@", ".*[0-9] ?([kK]B|MB|bytes).*"))
+            .firstMatch.waitForExistence(timeout: 10)
+    }
     /// The tab behind the deck has one too, but only the front one can be tapped.
     private var chuteButton: XCUIElement {
         app.buttons.matching(identifier: "chute").allElementsBoundByIndex.first { $0.isHittable }
@@ -248,12 +304,12 @@ final class PhotoChuteUITests: XCTestCase {
         XCTAssertTrue(photo.waitForExistence(timeout: 10), app.debugDescription)
     }
 
-    private func expect(left: Int, chute: Int, line: UInt = #line) {
+    private func expect(_ position: Int, chute: Int, line: UInt = #line) {
         let deadline = Date().addingTimeInterval(8)
-        while Date() < deadline, (self.left, number(in: chuteButton.label)) != (left, chute) { usleep(200_000) }
+        while Date() < deadline, (place.current, number(in: chuteButton.label)) != (position, chute) { usleep(200_000) }
         // Wait out a late change, such as a second swipe being counted.
         usleep(500_000)
-        XCTAssertEqual(self.left, left, "photos left", line: line)
+        XCTAssertEqual(place.current, position, "place in the deck", line: line)
         XCTAssertEqual(number(in: chuteButton.label), chute, "photos in the chute", line: line)
     }
 

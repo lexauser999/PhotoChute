@@ -1,7 +1,7 @@
 import PhotosUI
 import SwiftUI
 
-/// The home screen: where to continue, and which months are finished.
+/// The home screen: pick a month or a mix, and start swiping.
 struct ReviewView: View {
     @ObservedObject var model: GalleryModel
 
@@ -12,25 +12,17 @@ struct ReviewView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     if model.isLimited { limited }
-                    if let month = model.suggestedMonth {
-                        continueCard(month)
+                    if let month = months.first {
+                        latestCard(month)
                     } else {
                         EmptyNote(
-                            icon: "checkmark.circle.fill", title: months.isEmpty ? "No photos yet" : "Everything is reviewed",
-                            text: months.isEmpty ? "Photos and videos you take will show up here."
-                                : "New photos will show up here.", color: .kept)
+                            icon: "photo.on.rectangle", title: "No photos yet",
+                            text: "Photos and videos you take will show up here.")
                     }
                     quickPicks.padding(.top, 12)
                     ForEach(years.keys.sorted(by: >), id: \.self) { year in
-                        let inYear = years[year] ?? []
-                        HStack(alignment: .firstTextBaseline) {
-                            Text(year == 0 ? "No date" : String(year)).font(.title2.bold())
-                            Spacer()
-                            Text("\(inYear.filter { $0.left == 0 }.count) of \(inYear.count) done")
-                                .font(.subheadline).foregroundColor(.subdued)
-                        }
-                        .padding(.top, 20)
-                        ForEach(inYear) { monthRow($0) }
+                        Text(year == 0 ? "No date" : String(year)).font(.title2.bold()).padding(.top, 20)
+                        ForEach(years[year] ?? []) { monthRow($0) }
                     }
                 }
                 .padding(.horizontal, 16)
@@ -43,9 +35,8 @@ struct ReviewView: View {
         }
     }
 
-    private func continueCard(_ month: GalleryModel.MonthSummary) -> some View {
-        let hasBegun = month.left < month.total
-        return Button { model.review(.month(month.month)) } label: {
+    private func latestCard(_ month: GalleryModel.MonthSummary) -> some View {
+        Button { model.review(.month(month.month)) } label: {
             ThumbnailView(asset: month.cover, pixels: 1200)
                 .frame(height: 300)
                 .overlay {
@@ -54,12 +45,9 @@ struct ReviewView: View {
                 .overlay(alignment: .bottomLeading) {
                     HStack(alignment: .bottom) {
                         VStack(alignment: .leading, spacing: 6) {
-                            Text(hasBegun ? "Continue" : "Start with").font(.subheadline.weight(.semibold)).opacity(0.85)
+                            Text("Latest").font(.subheadline.weight(.semibold)).opacity(0.85)
                             Text(month.month.title).font(.title.bold())
-                            Text("\(month.left.formatted()) of \(month.total.formatted()) left")
-                                .font(.subheadline.monospacedDigit())
-                            ProgressLine(done: 1 - Double(month.left) / Double(max(1, month.total)))
-                                .frame(maxWidth: 180)
+                            Text(itemCount(month.total)).font(.subheadline.monospacedDigit())
                         }
                         Spacer()
                         Image(systemName: "play.fill")
@@ -72,7 +60,7 @@ struct ReviewView: View {
         }
         .buttonStyle(CardButtonStyle())
         .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("continueReview")
+        .accessibilityIdentifier("latestMonth")
     }
 
     private var quickPicks: some View {
@@ -81,6 +69,9 @@ struct ReviewView: View {
                 pick(.category(.onThisDay), icon: "calendar", summary: model.summary(of: .onThisDay))
                 pick(.category(.screenshots), icon: "camera.viewfinder", summary: model.summary(of: .screenshots))
                 pick(.longestVideos, icon: "video", summary: model.summary(of: .videos))
+                if !model.series.isEmpty {
+                    pick(.quickSeries, icon: "square.stack.3d.up", summary: nil, count: model.series.count)
+                }
                 pick(.random, icon: "shuffle", summary: nil)
                 pick(.all, icon: "photo.stack", summary: nil)
             }
@@ -90,14 +81,14 @@ struct ReviewView: View {
     }
 
     /// Hidden when there is nothing in it. Random and All are always offered.
-    @ViewBuilder private func pick(_ scope: Scope, icon: String, summary: PhotoLibrary.Summary?) -> some View {
-        if summary != nil || scope == .random || scope == .all {
+    @ViewBuilder private func pick(_ scope: Scope, icon: String, summary: PhotoLibrary.Summary?, count: Int? = nil) -> some View {
+        if summary != nil || count != nil || scope == .random || scope == .all {
             Button { model.review(scope) } label: {
                 VStack(alignment: .leading, spacing: 4) {
                     Image(systemName: icon).font(.title3)
                     Spacer()
                     Text(scope.title).font(.subheadline.weight(.semibold)).lineLimit(2)
-                    Text(summary.map { itemCount($0.count) } ?? "\(model.totalLeft.formatted()) left")
+                    Text(itemCount(summary?.count ?? count ?? model.items.count))
                         .font(.caption.monospacedDigit()).opacity(0.8)
                 }
                 .multilineTextAlignment(.leading)
@@ -119,24 +110,15 @@ struct ReviewView: View {
     }
 
     private func monthRow(_ item: GalleryModel.MonthSummary) -> some View {
-        let isDone = item.left == 0
-        return HStack(spacing: 14) {
+        HStack(spacing: 14) {
             Button { model.review(.month(item.month)) } label: {
                 HStack(spacing: 14) {
                     ThumbnailView(asset: item.cover, pixels: 200)
                         .frame(width: 60, height: 60)
                         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        .opacity(isDone ? 0.55 : 1)
                     VStack(alignment: .leading, spacing: 6) {
-                        Text(item.month.name).font(.headline).foregroundColor(isDone ? .subdued : .white)
-                        if isDone {
-                            Label("Done", systemImage: "checkmark.circle.fill")
-                                .font(.subheadline).foregroundColor(.kept)
-                        } else {
-                            Text("\(item.left.formatted()) of \(item.total.formatted()) left")
-                                .font(.subheadline.monospacedDigit()).foregroundColor(.subdued)
-                            ProgressLine(done: 1 - Double(item.left) / Double(max(1, item.total)), height: 3)
-                        }
+                        Text(item.month.name).font(.headline)
+                        Text(itemCount(item.total)).font(.subheadline.monospacedDigit()).foregroundColor(.subdued)
                     }
                     Spacer(minLength: 0)
                 }

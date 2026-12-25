@@ -8,7 +8,7 @@ enum Viewer {
     /// `source` returns the tile a photo grows out of and shrinks back into.
     static func open(
         _ ids: [String], at id: String, model: GalleryModel,
-        source: ((String) -> UIView?)? = nil, onClose: @escaping () -> Void = {}
+        source: ((String) -> UIView?)? = nil, onClose: @escaping (String) -> Void = { _ in }
     ) {
         guard let index = ids.firstIndex(of: id), let front = Presenter.front else { return }
         let state = ViewerState(ids: ids, index: index)
@@ -29,13 +29,23 @@ enum Viewer {
 
 @MainActor
 final class ViewerState: ObservableObject {
-    let ids: [String]
+    /// Changes when someone goes to a month that wasn't part of what they were looking at.
+    @Published private(set) var ids: [String]
     @Published var index: Int
     @Published var showsControls = true
     let media = MediaController()
     var needsOwnDrag = false
     var close: () -> Void = {}
+    /// Set by the pager.
+    var showPage: (Int) -> Void = { _ in }
     var id: String { ids[index] }
+
+    func jump(to id: String, orWithin others: [String]) {
+        if !ids.contains(id) { ids = others }
+        guard let new = ids.firstIndex(of: id) else { return }
+        index = new
+        showPage(new)
+    }
 
     init(ids: [String], index: Int) {
         self.ids = ids
@@ -46,8 +56,9 @@ final class ViewerState: ObservableObject {
 struct ViewerView: View {
     @ObservedObject var model: GalleryModel
     @ObservedObject var state: ViewerState
-    let onClose: () -> Void
+    let onClose: (String) -> Void
     @State private var showsInfo = false
+    @State private var showsMonth = false
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
@@ -70,23 +81,40 @@ struct ViewerView: View {
         .sheet(isPresented: $showsInfo) {
             if let item = model.item(state.id) { InfoView(item: item) }
         }
+        .sheet(isPresented: $showsMonth) {
+            if let item = model.item(state.id) {
+                let scope = Scope.month(item.info.month)
+                JumpSheet(model: model, scope: scope, current: item.id) {
+                    state.jump(to: $0.id, orWithin: model.items(in: scope).map(\.id))
+                }
+            }
+        }
+        .onChange(of: showsMonth) { state.media.pause($0, for: .covered) }
         .onChange(of: scenePhase) { state.media.pause($0 != .active, for: .background) }
         .onDisappear {
             state.media.stop()
-            onClose()
+            onClose(state.id)
         }
         .accessibilityAction(.escape) { state.close() }
     }
 
     private func top(_ item: Item) -> some View {
         ZStack {
-            VStack(spacing: 1) {
-                Text(item.day).font(.headline).lineLimit(1).minimumScaleFactor(0.7)
-                Text([item.time, state.ids.count > 1 ? "\((state.index + 1).formatted()) of \(state.ids.count.formatted())" : nil]
-                    .compactMap { $0 }.joined(separator: "  ·  "))
+            Button { showsMonth = true } label: {
+                VStack(spacing: 1) {
+                    JumpTitle(text: item.day)
+                    HStack(spacing: 0) {
+                        Text([item.time, state.ids.count > 1 ? "\((state.index + 1).formatted()) of \(state.ids.count.formatted())" : nil]
+                            .compactMap { $0 }.joined(separator: "  ·  "))
+                        FileSizeText(item: item, before: "  ·  ")
+                    }
                     .font(.caption.monospacedDigit()).opacity(0.75)
+                }
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
             }
             .accessibilityElement(children: .combine)
+            .accessibilityHint("Shows all of \(item.info.month.title)")
             .accessibilityIdentifier("viewerDate")
             .padding(.horizontal, 60)
             HStack {
@@ -110,7 +138,7 @@ struct ViewerView: View {
 
     private func bottom(_ item: Item) -> some View {
         let isFavourite = model.isFavourite(item)
-        let isQueued = model.decision(for: item.id) == .chute
+        let isQueued = model.isQueued(item.id)
         return VStack(spacing: 8) {
             MediaBar(media: state.media)
             HStack {
@@ -128,7 +156,7 @@ struct ViewerView: View {
                 Spacer()
                 Button {
                     Haptics.tick()
-                    model.set(isQueued ? nil : .chute, for: [item])
+                    model.setQueued(!isQueued, for: [item])
                 } label: {
                     Label(isQueued ? "In chute" : "Delete", systemImage: isQueued ? "tray.full.fill" : "tray.and.arrow.down.fill")
                         .font(.subheadline.weight(.semibold))
@@ -174,6 +202,11 @@ private struct Pager: UIViewControllerRepresentable {
         if let first = coordinator.page(state.index) {
             pager.setViewControllers([first], direction: .forward, animated: false)
             Task { @MainActor in coordinator.play(first) }
+        }
+        state.showPage = { [weak pager, weak coordinator] index in
+            guard let pager, let coordinator, let page = coordinator.page(index) else { return }
+            pager.setViewControllers([page], direction: .forward, animated: false)
+            coordinator.play(page)
         }
         if state.needsOwnDrag { coordinator.addDrag(to: pager) }
         return pager

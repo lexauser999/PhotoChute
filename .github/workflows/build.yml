@@ -75,7 +75,7 @@ jobs:
       matrix:
         include:
           - group: deck
-            tests: test1Swiping test2MonthsAndFinishing
+            tests: test1Swiping test2MonthAndJumping
           - group: library
             tests: test3LibraryAndViewer test6Insights
           - group: media

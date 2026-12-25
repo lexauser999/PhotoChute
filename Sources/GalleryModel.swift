@@ -9,7 +9,6 @@ final class GalleryModel: NSObject, ObservableObject {
     struct MonthSummary: Identifiable {
         let month: Month
         let total: Int
-        let left: Int
         let cover: PHAsset?
         var id: Month { month }
     }
@@ -28,14 +27,17 @@ final class GalleryModel: NSObject, ObservableObject {
     @Published private(set) var isDeleteSlow = false
     /// Size of the batch that was just deleted.
     @Published private(set) var lastDeleted = 0
+    /// For Insights. Filled in while sizes are being read.
+    @Published private(set) var stats: LibraryStats?
+    /// How many sizes have been read, or nil when that is finished.
+    @Published private(set) var measured: Int?
+    private(set) var sizes: [String: Int64] = [:]
     @Published private var state = ReviewState()
     /// Hearts tapped here that the library hasn't reported back yet.
     @Published private var favourites: [String: Bool] = [:]
 
     private let store = ReviewStore.standard
-    private let monthKey = "selectedMonth"
     private var contents = PhotoLibrary.Contents()
-    private var left: [Month: Int] = [:]
     /// Items in the delete request iOS is working on. They can't change until it answers.
     private var submitted: Set<String> = []
     private var result: PHFetchResult<PHAsset>?
@@ -51,13 +53,14 @@ final class GalleryModel: NSObject, ObservableObject {
     var items: [Item] { contents.items }
     var deletedCount: Int { state.deletedCount }
     var deletedBytes: Int64 { state.deletedBytes }
-    var totalLeft: Int { left.values.reduce(0, +) }
 
     func item(_ id: String?) -> Item? {
         id.flatMap { contents.indexByID[$0] }.map { contents.items[$0] }
     }
 
-    func decision(for id: String) -> Decision? { state.decision(for: id) }
+    func isQueued(_ id: String) -> Bool { state.isQueued(id) }
+    /// Photos taken within seconds of each other.
+    var series: [String] { contents.series }
     func isFavourite(_ item: Item) -> Bool { favourites[item.id] ?? item.info.isFavourite }
     func summary(of category: Category) -> PhotoLibrary.Summary? { contents.categories[category] }
 
@@ -65,23 +68,12 @@ final class GalleryModel: NSObject, ObservableObject {
     var months: [MonthSummary] {
         contents.months.keys.sorted(by: >).map { month in
             let summary = contents.months[month]
-            return MonthSummary(
-                month: month, total: summary?.count ?? 0, left: left[month] ?? 0, cover: summary?.cover)
+            return MonthSummary(month: month, total: summary?.count ?? 0, cover: summary?.cover)
         }
     }
 
-    /// The month to offer first: the one reviewed last, or else the newest with something left.
-    var suggestedMonth: MonthSummary? {
-        let open = months.filter { $0.left > 0 }
-        let last = UserDefaults.standard.string(forKey: monthKey).flatMap(Month.init(key:))
-        return open.first { $0.month == last } ?? open.first
-    }
-
-    /// The next older month with something left, or else the newest one.
-    func month(after month: Month) -> MonthSummary? {
-        let open = months.filter { $0.left > 0 && $0.month != month }
-        return open.first { $0.month < month } ?? open.first
-    }
+    /// The next older month.
+    func month(after month: Month) -> Month? { contents.months.keys.filter { $0 < month }.max() }
 
     func items(in scope: Scope) -> [Item] {
         switch scope {
@@ -89,7 +81,14 @@ final class GalleryModel: NSObject, ObservableObject {
         case .random: return items.shuffled()
         case .longestVideos:
             return items.filter { $0.info.kind == .video }.sorted { $0.info.duration > $1.info.duration }
-        case .month(let month): return items.filter { $0.info.month == month }
+        case .largest:
+            return items.filter { sizes[$0.id] != nil }.sorted { sizes[$0.id]! > sizes[$1.id]! }
+        case .quickSeries: return contents.series.compactMap { item($0) }
+        case .oldScreenshots:
+            let now = Date()
+            return items.filter { Screenshots.isOld($0.info, now: now) }
+        // From the first day of the month to the last.
+        case .month(let month): return items.filter { $0.info.month == month }.reversed()
         case .category(let category):
             let today = PhotoLibrary.today()
             return items.filter { category.contains($0.info, today: today) }
@@ -135,17 +134,16 @@ final class GalleryModel: NSObject, ObservableObject {
 
     // MARK: Reviewing
 
-    /// Starts a deck with everything undecided in the scope, optionally beginning at one item.
+    /// Starts at the beginning of the scope, or at one item.
     func review(_ scope: Scope, from first: String? = nil) {
-        let all = items(in: scope)
-        var upcoming = all.map(\.id).filter { state.decision(for: $0) == nil || $0 == first }
-        if let first, let index = upcoming.firstIndex(of: first) {
-            upcoming = Array(upcoming[index...] + upcoming[..<index])
-        }
-        let members = Set(all.map(\.id))
-        let passed = state.history.filter { members.contains($0) && $0 != first && !submitted.contains($0) }
-        if case .month(let month) = scope { UserDefaults.standard.set(month.key, forKey: monthKey) }
-        deck = Deck(scope: scope, passed: passed, upcoming: upcoming)
+        deck = Deck(scope: scope, ids: items(in: scope).map(\.id), from: first, isQueued: state.isQueued)
+    }
+
+    func jump(to id: String) { deck?.jump(to: id) }
+
+    /// The current item of the deck and the next few.
+    func upcoming() -> [Item] {
+        (deck?.upcoming(5, isQueued: state.isQueued) ?? []).compactMap { item($0) }
     }
 
     func closeDeck() { deck = nil }
@@ -154,25 +152,25 @@ final class GalleryModel: NSObject, ObservableObject {
     func swipe(_ decision: Decision, _ item: Item) -> Bool {
         guard deck?.current == item.id else { return false }
         if decision == .chute, !canDelete(item) { return false }
-        apply(decision, to: item)
-        deck?.advance()
+        setQueued(decision == .chute, item)
+        deck?.advance(isQueued: state.isQueued)
         return true
     }
 
-    /// Steps back to the previous item and makes it undecided. Returns the one before it.
+    /// Steps back to the previous item and takes it out of the chute. Returns the one before it.
     func goBack() -> Item? {
         guard let previous = deck?.previous, !submitted.contains(previous) else { return nil }
         deck?.goBack()
-        if let item = item(previous) { apply(nil, to: item) }
+        if let item = item(previous) { setQueued(false, item) }
         return item(deck?.previous)
     }
 
-    /// Decides items outside the swiping itself. An open deck follows along.
-    func set(_ decision: Decision?, for items: [Item]) {
-        for item in items where !submitted.contains(item.id) && state.decision(for: item.id) != decision {
-            if decision == .chute, !canDelete(item) { return }
-            apply(decision, to: item)
-            if decision == nil { deck?.bringBack(item.id) } else { deck?.markPassed(item.id) }
+    /// Changes the chute from outside the swiping. An open deck moves on if its current item was queued.
+    func setQueued(_ isQueued: Bool, for items: [Item]) {
+        for item in items where !submitted.contains(item.id) && state.isQueued(item.id) != isQueued {
+            if isQueued, !canDelete(item) { return }
+            setQueued(isQueued, item)
+            if isQueued, deck?.current == item.id { deck?.advance(isQueued: state.isQueued) }
         }
     }
 
@@ -182,14 +180,10 @@ final class GalleryModel: NSObject, ObservableObject {
         return false
     }
 
-    private func apply(_ decision: Decision?, to item: Item) {
-        let old = state.decision(for: item.id)
-        guard old != decision else { return }
-        state.set(decision, for: item.id)
-        if old == nil { left[item.info.month, default: 1] -= 1 }
-        if decision == nil { left[item.info.month, default: 0] += 1 }
-        if old == .chute { chute.removeAll { $0.id == item.id } }
-        if decision == .chute { chute.append(item) }
+    private func setQueued(_ isQueued: Bool, _ item: Item) {
+        guard state.isQueued(item.id) != isQueued else { return }
+        state.setQueued(isQueued, item.id)
+        if isQueued { chute.append(item) } else { chute.removeAll { $0.id == item.id } }
         lastDeleted = 0
         save()
     }
@@ -271,12 +265,8 @@ final class GalleryModel: NSObject, ObservableObject {
         isLoading = false
         contents = loaded
         favourites = [:]
-        left = loaded.months.mapValues(\.count)
-        for item in loaded.items where state.decision(for: item.id) != nil {
-            left[item.info.month, default: 1] -= 1
-        }
         chute = state.chute.compactMap { item($0) }
-        deck?.keepOnly { loaded.indexByID[$0] != nil }
+        deck?.keepOnly({ loaded.indexByID[$0] != nil }, isQueued: state.isQueued)
         version += 1
         loadAlbums()
     }
@@ -330,6 +320,38 @@ final class GalleryModel: NSObject, ObservableObject {
             if let place = chute.firstIndex(where: { $0.id == item.id }) { chute[place] = item }
         }
         return true
+    }
+
+    // MARK: Measuring
+
+    /// Counts appear at once. Sizes take longer and fill in as they are read.
+    func measure() async {
+        let infos = items.map(\.info)
+        let series = Set(contents.series)
+        // The longest videos hold the most, so they are measured first.
+        let assets = items.sorted { $0.info.duration > $1.info.duration }.map(\.asset)
+        if stats == nil { stats = await Self.stats(infos, sizes, series) }
+        measured = 0
+        let found = await SizeIndex.shared.sizes(of: assets) { done, sizes in
+            Task {
+                let partial = await Self.stats(infos, sizes, series)
+                await MainActor.run {
+                    guard self.measured != nil else { return }
+                    self.stats = partial
+                    self.measured = done
+                }
+            }
+        }
+        guard !Task.isCancelled else { return }
+        sizes = found
+        stats = await Self.stats(infos, found, series)
+        measured = nil
+    }
+
+    nonisolated private static func stats(
+        _ infos: [MediaInfo], _ sizes: [String: Int64], _ series: Set<String>
+    ) async -> LibraryStats {
+        LibraryStats(infos, sizes: sizes, series: series)
     }
 
     // MARK: Saving

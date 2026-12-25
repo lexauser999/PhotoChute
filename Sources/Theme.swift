@@ -116,6 +116,11 @@ extension Month {
         return date.formatted(.dateTime.month(.wide))
     }
 
+    func dayText(_ day: Int) -> String {
+        let parts = DateComponents(year: year, month: month, day: day, hour: 12)
+        return (Calendar(identifier: .gregorian).date(from: parts) ?? date).formatted(date: .abbreviated, time: .omitted)
+    }
+
     private var date: Date {
         Calendar(identifier: .gregorian).date(from: DateComponents(year: year, month: month, day: 15)) ?? Date()
     }
@@ -159,6 +164,9 @@ extension Scope {
         case .all: return "All items"
         case .random: return "Random"
         case .longestVideos: return "Longest videos"
+        case .largest: return "Largest files"
+        case .quickSeries: return "Taken seconds apart"
+        case .oldScreenshots: return "Old screenshots"
         case .month(let month): return month.title
         case .category(let category): return category.title
         case .album(_, let title): return title
@@ -192,6 +200,22 @@ func durationText(_ seconds: Double) -> String {
     return hours > 0
         ? String(format: "%d:%02d:%02d", hours, minutes, rest)
         : String(format: "%d:%02d", minutes, rest)
+}
+
+/// The size of one file. Empty until it is known, and it stays empty if iOS doesn't tell.
+struct FileSizeText: View {
+    let item: Item
+    var before = ""
+    @State private var known: (id: String, bytes: Int64)?
+
+    var body: some View {
+        Text(known.flatMap { $0.id == item.id ? before + sizeText($0.bytes) : nil } ?? "")
+            .task(id: item.id) {
+                let bytes = await SizeIndex.shared.sizes(of: [item.asset])[item.id]
+                if !Task.isCancelled { known = bytes.map { (item.id, $0) } }
+            }
+            .accessibilityIdentifier("fileSize")
+    }
 }
 
 func sizeText(_ bytes: Int64) -> String { bytes.formatted(.byteCount(style: .file)) }

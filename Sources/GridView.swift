@@ -10,11 +10,17 @@ struct GridView: UIViewControllerRepresentable {
     @Binding var isSelecting: Bool
     @Binding var selected: Set<String>
     let scope: Scope
+    /// The item to scroll to and outline.
+    var focus: String?
+    /// Replaces opening the viewer.
+    var onPick: ((Item) -> Void)?
 
     func makeUIViewController(context: Context) -> GridController { GridController(model: model) }
 
     func updateUIViewController(_ grid: GridController, context: Context) {
         grid.scope = scope
+        grid.focus = focus
+        grid.onPick = onPick
         grid.bottomSpace = bottomSpace
         grid.onSelect = { selected = $0 }
         grid.onStartSelecting = { isSelecting = true }
@@ -25,6 +31,9 @@ struct GridView: UIViewControllerRepresentable {
 
 final class GridController: UICollectionViewController, UICollectionViewDataSourcePrefetching {
     var scope = Scope.all
+    var focus: String?
+    var onPick: ((Item) -> Void)?
+    private var hasFocused = false
     var onSelect: (Set<String>) -> Void = { _ in }
     var onStartSelecting: () -> Void = {}
     var bottomSpace: CGFloat = 0 {
@@ -77,6 +86,11 @@ final class GridController: UICollectionViewController, UICollectionViewDataSour
             laidOutWidth = collectionView.bounds.width
             resizeCells()
         }
+        if !hasFocused, let focus, let path = path(of: focus) {
+            hasFocused = true
+            collectionView.layoutIfNeeded()
+            collectionView.scrollToItem(at: path, at: .centeredVertically, animated: false)
+        }
     }
 
     private func resizeCells() {
@@ -118,9 +132,16 @@ final class GridController: UICollectionViewController, UICollectionViewDataSour
     }
 
     private func mark(_ cell: GridCell?, _ item: Item) {
+        let isSmall = columns > 5
+        var note: String?
+        if scope == .largest {
+            note = model.sizes[item.id].map(sizeText)
+        } else if item.info.kind == .video {
+            note = durationText(item.info.duration)
+        }
         cell?.mark(
-            item, isFavourite: model.isFavourite(item), isQueued: model.decision(for: item.id) == .chute,
-            isSmall: columns > 5)
+            note: isSmall ? nil : note, isFavourite: model.isFavourite(item) && !isSmall,
+            isQueued: model.isQueued(item.id), isCurrent: item.id == focus)
     }
 
     private func item(at path: IndexPath) -> Item? {
@@ -200,6 +221,7 @@ final class GridController: UICollectionViewController, UICollectionViewDataSour
         if isEditing { return reportSelection() }
         view.deselectItem(at: path, animated: false)
         guard let item = item(at: path) else { return }
+        if let onPick { return onPick(item) }
         Viewer.open(items.map(\.id), at: item.id, model: model, source: { [weak self] id in self?.tile(for: id) })
     }
 
@@ -262,9 +284,9 @@ final class GridController: UICollectionViewController, UICollectionViewDataSour
     override func collectionView(
         _ view: UICollectionView, contextMenuConfigurationForItemsAt paths: [IndexPath], point: CGPoint
     ) -> UIContextMenuConfiguration? {
-        guard !isEditing, let path = paths.first, let item = item(at: path) else { return nil }
+        guard !isEditing, onPick == nil, let path = paths.first, let item = item(at: path) else { return nil }
         let isFavourite = model.isFavourite(item)
-        let isQueued = model.decision(for: item.id) == .chute
+        let isQueued = model.isQueued(item.id)
         let model = self.model
         let scope = self.scope
         return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
@@ -283,7 +305,7 @@ final class GridController: UICollectionViewController, UICollectionViewDataSour
                 UIAction(
                     title: isQueued ? "Take out of Chute" : "Send to Chute",
                     image: UIImage(systemName: isQueued ? "tray.and.arrow.up" : "tray.and.arrow.down")
-                ) { _ in model.set(isQueued ? nil : .chute, for: [item]) },
+                ) { _ in model.setQueued(!isQueued, for: [item]) },
             ])
         }
     }
@@ -322,6 +344,7 @@ final class GridCell: UICollectionViewCell {
     private let queued = UIImageView(image: UIImage(systemName: "tray.fill"))
     private let check = UIImageView()
     private var id: String?
+    private var isCurrent = false
     private var request: PHImageRequestID?
 
     override init(frame: CGRect) {
@@ -377,9 +400,11 @@ final class GridCell: UICollectionViewCell {
         }
     }
 
-    func mark(_ item: Item, isFavourite: Bool, isQueued: Bool, isSmall: Bool) {
-        duration.text = item.info.kind == .video && !isSmall ? durationText(item.info.duration) : nil
-        heart.isHidden = !isFavourite || isSmall
+    func mark(note: String?, isFavourite: Bool, isQueued: Bool, isCurrent: Bool) {
+        self.isCurrent = isCurrent
+        setNeedsUpdateConfiguration()
+        duration.text = note
+        heart.isHidden = !isFavourite
         queued.isHidden = !isQueued
         imageView.alpha = isQueued ? 0.45 : 1
         shade.isHidden = duration.text == nil && heart.isHidden
@@ -392,8 +417,9 @@ final class GridCell: UICollectionViewCell {
         check.isHidden = !state.isEditing
         check.image = UIImage(systemName: state.isSelected ? "checkmark.circle.fill" : "circle")
         check.tintColor = state.isSelected ? .queued : .white
-        contentView.layer.borderWidth = state.isEditing && state.isSelected ? 3 : 0
-        contentView.layer.borderColor = UIColor.queued.cgColor
+        let isChosen = state.isEditing && state.isSelected
+        contentView.layer.borderWidth = isChosen || isCurrent ? 3 : 0
+        contentView.layer.borderColor = (isChosen ? UIColor.queued : .white).cgColor
     }
 
     override func prepareForReuse() {

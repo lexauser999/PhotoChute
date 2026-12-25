@@ -4,6 +4,7 @@ import SwiftUI
 struct DeckView: View {
     @ObservedObject var model: GalleryModel
     @StateObject private var parts = Parts()
+    @State private var showsGallery = false
     @Environment(\.scenePhase) private var scenePhase
 
     /// Created once and kept. Not observed here, so playback never redraws the deck.
@@ -18,16 +19,17 @@ struct DeckView: View {
 
     var body: some View {
         // Stays filled in while the cover slides away.
-        let deck = model.deck ?? Deck(scope: .all, upcoming: [])
+        let deck = model.deck ?? Deck(scope: .all, ids: [], isQueued: { _ in false })
         let current = model.item(deck.current)
         // While iOS deletes the chute, nothing in it can come back.
         let previous = model.isEmptying ? nil : model.item(deck.previous)
         VStack(spacing: 12) {
             header(deck)
+            if let current { details(current) }
             ZStack {
                 if current == nil, model.deck != nil { finished(deck) }
                 CardStage(
-                    front: deck.upcoming(5).compactMap { model.item($0) },
+                    front: model.upcoming(),
                     previous: previous,
                     handle: parts.stage,
                     onDecide: { model.swipe($0, $1) },
@@ -42,10 +44,7 @@ struct DeckView: View {
                 .accessibilityHidden(current == nil)
             }
             .zIndex(1)
-            if let current {
-                MediaBar(media: parts.media).padding(.horizontal, 16)
-                details(current)
-            }
+            if current != nil { MediaBar(media: parts.media).padding(.horizontal, 16) }
             controls(deck, current, canGoBack: previous != nil)
         }
         .foregroundColor(.white)
@@ -53,37 +52,49 @@ struct DeckView: View {
         .preferredColorScheme(.dark)
         .onChange(of: scenePhase) { parts.media.pause($0 != .active, for: .background) }
         .onDisappear { parts.media.stop() }
+        .onChange(of: showsGallery) { parts.media.pause($0, for: .covered) }
+        .sheet(isPresented: $showsGallery) {
+            JumpSheet(model: model, scope: deck.scope, ids: deck.ids, current: deck.current) { model.jump(to: $0.id) }
+        }
     }
 
     private func open(_ item: Item) {
         parts.media.pause(true, for: .covered)
-        Viewer.open([item.id], at: item.id, model: model) { parts.media.pause(false, for: .covered) }
+        Viewer.open(model.deck?.ids ?? [item.id], at: item.id, model: model) { last in
+            parts.media.pause(false, for: .covered)
+            // Carries on from the last item looked at, unless it was just put in the chute.
+            if !model.isQueued(last) { model.jump(to: last) }
+        }
     }
 
     // MARK: Pieces
 
     private func header(_ deck: Deck) -> some View {
-        VStack(spacing: 8) {
-            ZStack {
+        ZStack {
+            Button { showsGallery = true } label: {
                 VStack(spacing: 1) {
-                    Text(deck.scope.title).font(.headline).lineLimit(1)
-                    Text("\(deck.left.formatted()) left")
+                    JumpTitle(text: deck.scope.title)
+                    Text("\(min(deck.position + 1, deck.ids.count).formatted()) of \(deck.ids.count.formatted())")
                         .font(.subheadline.monospacedDigit())
                         .foregroundColor(.subdued)
-                        .accessibilityIdentifier("left")
                 }
-                .padding(.horizontal, 80)
-                HStack {
-                    Button { model.closeDeck() } label: {
-                        Image(systemName: "xmark").font(.headline).frame(width: 44, height: 44).contentShape(Rectangle())
-                    }
-                    .accessibilityLabel("Close")
-                    .accessibilityIdentifier("closeDeck")
-                    Spacer()
-                    ChuteButton(model: model) { parts.media.pause($0, for: .covered) }
-                }
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
             }
-            ProgressLine(done: deck.total == 0 ? 1 : Double(deck.reviewed.count) / Double(deck.total))
+            .disabled(deck.ids.isEmpty)
+            .accessibilityElement(children: .combine)
+            .accessibilityHint("Shows all of them, to go to one")
+            .accessibilityIdentifier("deckTitle")
+            .padding(.horizontal, 80)
+            HStack {
+                Button { model.closeDeck() } label: {
+                    Image(systemName: "xmark").font(.headline).frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .accessibilityLabel("Close")
+                .accessibilityIdentifier("closeDeck")
+                Spacer()
+                ChuteButton(model: model) { parts.media.pause($0, for: .covered) }
+            }
         }
         .padding(.horizontal, 16)
     }
@@ -93,13 +104,15 @@ struct DeckView: View {
         return HStack(spacing: 4) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.day).font(.headline).lineLimit(1).minimumScaleFactor(0.7)
-                HStack(spacing: 6) {
-                    if let time = item.time { Text(time) }
-                    if item.info.isScreenCapture {
-                        Text(item.info.kind == .video ? "Screen recording" : "Screenshot")
-                    }
+                HStack(spacing: 0) {
+                    Text([item.time, item.info.isScreenCapture
+                        ? (item.info.kind == .video ? "Screen recording" : "Screenshot") : nil]
+                        .compactMap { $0 }.joined(separator: "  ·  "))
+                    FileSizeText(item: item, before: item.time == nil ? "" : "  ·  ")
+                    if model.isQueued(item.id) { Text("  ·  In chute").foregroundColor(.queued) }
                 }
-                .font(.subheadline).foregroundColor(.subdued)
+                .lineLimit(1)
+                .font(.subheadline.monospacedDigit()).foregroundColor(.subdued)
             }
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("date")
@@ -121,7 +134,7 @@ struct DeckView: View {
 
     private func controls(_ deck: Deck, _ current: Item?, canGoBack: Bool) -> some View {
         VStack(spacing: 8) {
-            if deck.reviewed.isEmpty, current != nil {
+            if !deck.hasMoved, current != nil {
                 Text("Left to keep, up for the chute, right to go back")
                     .font(.footnote).foregroundColor(.subdued)
             }
@@ -155,20 +168,19 @@ struct DeckView: View {
     }
 
     private func finished(_ deck: Deck) -> some View {
-        let kept = deck.reviewed.filter { model.decision(for: $0) == .keep }.count
-        let queued = deck.reviewed.filter { model.decision(for: $0) == .chute }.count
-        var next: GalleryModel.MonthSummary?
+        let queued = deck.ids.filter { model.isQueued($0) }.count
+        var next: Month?
         if case .month(let month) = deck.scope { next = model.month(after: month) }
         return VStack(spacing: 16) {
             Image(systemName: "checkmark.circle.fill").font(.system(size: 64)).foregroundColor(.kept)
-            Text(deck.total == 0 ? "Nothing left to review" : "\(deck.scope.title) is done").font(.title.bold())
-            if deck.total > 0 {
-                Text("\(kept.formatted()) kept, \(queued.formatted()) in the chute").foregroundColor(.subdued)
+            Text(deck.ids.isEmpty ? "Nothing to review" : "End of \(deck.scope.title)").font(.title.bold())
+            if queued > 0 {
+                Text("\(itemCount(queued)) in the chute").foregroundColor(.subdued)
             }
             VStack(spacing: 10) {
                 if let next {
-                    wideButton("Continue with \(next.month.title)", fill: .white, text: .black) {
-                        model.review(.month(next.month))
+                    wideButton("Continue with \(next.title)", fill: .white, text: .black) {
+                        model.review(.month(next))
                     }
                 }
                 wideButton("Back to overview", fill: .surface, text: .white) { model.closeDeck() }

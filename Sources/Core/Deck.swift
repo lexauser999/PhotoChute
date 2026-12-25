@@ -1,65 +1,65 @@
 import Foundation
 
-/// The order in which items are reviewed. Everything before `position` has been passed,
-/// so going back is a step, not a search.
+/// Everything in a scope, in a fixed order, and the place reached in it.
+/// Items already in the chute are skipped, unless someone goes to one on purpose.
 struct Deck {
+    typealias Test = (String) -> Bool
+
     let scope: Scope
     private(set) var ids: [String]
+    /// Equal to the number of items once everything has been seen.
     private(set) var position: Int
-    /// Where this session began. Earlier entries only exist so that they can be undone.
-    private(set) var start: Int
+    /// What was passed since the start or the last jump, most recent last.
+    private var trail: [String] = []
 
-    init(scope: Scope, passed: [String] = [], upcoming: [String]) {
+    init(scope: Scope, ids: [String], from first: String? = nil, isQueued: Test) {
         self.scope = scope
-        ids = passed + upcoming
-        position = passed.count
-        start = passed.count
+        self.ids = ids
+        position = first.flatMap { ids.firstIndex(of: $0) } ?? ids.firstIndex { !isQueued($0) } ?? ids.count
     }
 
     var current: String? { position < ids.count ? ids[position] : nil }
-    var previous: String? { position > 0 ? ids[position - 1] : nil }
-    var left: Int { ids.count - position }
-    var reviewed: ArraySlice<String> { ids[min(start, position)..<position] }
-    var total: Int { ids.count - start }
+    /// The item passed last. After a jump it is simply the one before.
+    var previous: String? { trail.last ?? (position > 0 ? ids[position - 1] : nil) }
+    var hasMoved: Bool { !trail.isEmpty }
 
-    func upcoming(_ count: Int) -> ArraySlice<String> { ids[position...].prefix(count) }
+    /// The current item and the ones that follow it.
+    func upcoming(_ count: Int, isQueued: Test) -> [String] {
+        guard let current else { return [] }
+        return [current] + ids[(position + 1)...].lazy.filter { !isQueued($0) }.prefix(count - 1)
+    }
 
-    mutating func advance() {
-        if position < ids.count { position += 1 }
+    mutating func advance(isQueued: Test) {
+        guard let current else { return }
+        trail.append(current)
+        position = ids[(position + 1)...].firstIndex { !isQueued($0) } ?? ids.count
     }
 
     @discardableResult
     mutating func goBack() -> String? {
-        guard position > 0 else { return nil }
-        position -= 1
-        start = min(start, position)
-        return ids[position]
+        guard let previous, let index = ids.firstIndex(of: previous) else { return nil }
+        _ = trail.popLast()
+        position = index
+        return previous
     }
 
-    /// Decided somewhere else: counts as passed, and can be undone here.
-    mutating func markPassed(_ id: String) {
-        guard let index = ids[position...].firstIndex(of: id) else { return }
-        ids.remove(at: index)
-        ids.insert(id, at: position)
-        position += 1
-    }
-
-    /// Undecided somewhere else: comes up next, if it was part of this deck.
-    mutating func bringBack(_ id: String) {
-        guard let index = ids[..<position].lastIndex(of: id) else { return }
-        ids.remove(at: index)
-        position -= 1
-        if index < start { start -= 1 }
-        ids.insert(id, at: position)
+    /// Returns false if the item isn't part of this deck.
+    @discardableResult
+    mutating func jump(to id: String) -> Bool {
+        guard let index = ids.firstIndex(of: id) else { return false }
+        if index != position {
+            position = index
+            trail = []
+        }
+        return true
     }
 
     /// Drops items that have left the library.
-    mutating func keepOnly(_ exists: (String) -> Bool) {
-        let passed = ids[..<position]
-        let newStart = ids[..<start].filter(exists).count
-        let newPosition = passed.filter(exists).count
+    mutating func keepOnly(_ exists: Test, isQueued: Test) {
+        let isCurrentGone = current.map { !exists($0) } ?? false
+        position = ids[..<position].filter(exists).count
         ids = ids.filter(exists)
-        position = newPosition
-        start = newStart
+        trail = trail.filter(exists)
+        if isCurrentGone { position = ids[position...].firstIndex { !isQueued($0) } ?? ids.count }
     }
 }

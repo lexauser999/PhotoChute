@@ -48,9 +48,12 @@ actor SizeIndex {
     }
 
     private static func bytes(of resource: PHAssetResource) -> Int64? {
-        // Checked first, because asking for a missing key would crash.
-        guard resource.responds(to: NSSelectorFromString("fileSize")) else { return nil }
-        return (resource.value(forKey: "fileSize") as? NSNumber)?.int64Value
+        // `dataSize` is the documented name on newer systems. Checked first, because asking
+        // for a missing key would crash.
+        for key in ["dataSize", "fileSize"] where resource.responds(to: NSSelectorFromString(key)) {
+            if let bytes = (resource.value(forKey: key) as? NSNumber)?.int64Value, bytes > 0 { return bytes }
+        }
+        return nil
     }
 
     private func loadOnce() {
