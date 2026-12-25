@@ -3,9 +3,9 @@ import SwiftUI
 
 struct ContentView: View {
     @StateObject private var model = GalleryModel()
-    @Environment(\.scenePhase) private var scenePhase
     @State private var offset = CGSize.zero
     @State private var isCommitting = false
+    @GestureState private var isDragging = false
     @State private var showingChute = false
 
     private let swipeDistance: CGFloat = 110
@@ -27,9 +27,9 @@ struct ContentView: View {
         .background(Color.black.ignoresSafeArea())
         .preferredColorScheme(.dark)
         .task { await model.start() }
-        .onChange(of: scenePhase) { _ in
-            // A drag interrupted by the system never reports its end.
-            if !isCommitting { offset = .zero }
+        .onChange(of: isDragging) { dragging in
+            // A cancelled drag (second finger, incoming call) never reports its end.
+            if !dragging, !isCommitting { withAnimation(.spring()) { offset = .zero } }
         }
         .sheet(isPresented: $showingChute) { ChuteView(model: model) }
         .messageAlert(showingChute ? .constant(nil) : $model.alertMessage)
@@ -98,18 +98,16 @@ struct ContentView: View {
 
     private var controls: some View {
         HStack {
-            control("Keep", icon: "checkmark", color: .green) { commit(.keep) }
-                .disabled(model.pending.isEmpty || isCommitting)
-            control("Undo", icon: "arrow.uturn.backward", color: .gray) { model.undo() }
-                .disabled(!model.canUndo || isCommitting)
-            control("Delete", icon: "trash", color: .red) { commit(.chute) }
-                .disabled(model.pending.isEmpty || isCommitting)
+            let hasPhoto = !model.pending.isEmpty
+            control("Keep", icon: "checkmark", color: .green, available: hasPhoto) { commit(.keep) }
+            control("Undo", icon: "arrow.uturn.backward", color: .white, available: model.canUndo) { model.undo() }
+            control("Delete", icon: "trash", color: .red, available: hasPhoto) { commit(.chute) }
         }
         .padding(.bottom, 8)
     }
 
     private func control(
-        _ title: String, icon: String, color: Color, action: @escaping () -> Void
+        _ title: String, icon: String, color: Color, available: Bool, action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
             VStack(spacing: 6) {
@@ -119,8 +117,12 @@ struct ContentView: View {
             .frame(maxWidth: .infinity)
             .padding(.vertical, 8)
             .contentShape(Rectangle())
+            .foregroundColor(color)
+            // Not dimmed during the short swipe animation, which would flicker.
+            .opacity(available ? 1 : 0.35)
         }
-        .tint(color)
+        .buttonStyle(.plain)
+        .disabled(!available || isCommitting)
         .accessibilityLabel(title)
         .accessibilityIdentifier(title.lowercased())
     }
@@ -157,6 +159,7 @@ struct ContentView: View {
 
     private var drag: some Gesture {
         DragGesture()
+            .updating($isDragging) { _, dragging, _ in dragging = true }
             .onChanged { value in
                 guard !isCommitting else { return }
                 offset = resisted(value.translation)
