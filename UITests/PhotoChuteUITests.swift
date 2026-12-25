@@ -16,7 +16,8 @@ final class PhotoChuteUITests: XCTestCase {
         snapshot("1-first-photo")
 
         // Zoom opens and closes without deciding anything.
-        app.otherElements["photo"].firstMatch.tap()
+        XCTAssertTrue(photo.waitForExistence(timeout: 10), app.debugDescription)
+        photo.tap()
         XCTAssertTrue(app.buttons["closeZoom"].waitForExistence(timeout: 10), app.debugDescription)
         snapshot("1b-zoom")
         app.buttons["closeZoom"].tap()
@@ -44,13 +45,13 @@ final class PhotoChuteUITests: XCTestCase {
         expect(left: total, chute: 0)
 
         // Wrong directions do nothing.
-        app.otherElements["photo"].firstMatch.swipeRight()
-        app.otherElements["photo"].firstMatch.swipeDown()
+        photo.swipeRight()
+        photo.swipeDown()
         expect(left: total, chute: 0)
 
-        app.otherElements["photo"].firstMatch.swipeLeft()
+        photo.swipeLeft()
         expect(left: total - 1, chute: 0)
-        app.otherElements["photo"].firstMatch.swipeUp()
+        photo.swipeUp()
         expect(left: total - 2, chute: 1)
         app.buttons["delete"].tap()
         expect(left: total - 3, chute: 2)
@@ -92,6 +93,9 @@ final class PhotoChuteUITests: XCTestCase {
     }
 
     // MARK: Helpers
+
+    /// Matched by name only, because its actions decide which element type iOS reports.
+    private var photo: XCUIElement { app.descendants(matching: .any)["photo"].firstMatch }
 
     private var left: Int { number(in: app.staticTexts["left"].label) }
 
