@@ -1,11 +1,11 @@
-# PhotoChute 1.3: features and design
+# PhotoChute 1.4: features and design
 
 A full description of the app as it is today, written so that someone who has never seen the code can audit it. Section 11 lists the known limits, section 12 what comes next, section 13 what became of the first audit, and section 14 gives space for feedback. Features have numbers (R1, D4 …) so feedback can point at them.
 
 | | |
 |---|---|
 | **What it is** | An iPhone app for cleaning up the photo library by swiping |
-| **Version** | 1.3.0 (build 5) |
+| **Version** | 1.4.0 (build 6) |
 | **Runs on** | iPhone, upright (the full-screen viewer also turns sideways), iOS 16 or later |
 | **Built with** | SwiftUI for screens, UIKit for the card, grid and full-screen viewer, Apple PhotoKit for the library |
 | **Outside code** | None. No accounts, ads, analytics, tracking or servers |
@@ -57,7 +57,7 @@ From the viewer: date  → that month's gallery → jump to an item
 
 | # | Feature | Behaviour |
 |---|---|---|
-| R1 | Latest month | Large cover card with the month and item count. Tap to start swiping |
+| R1 | Latest | Large card showing the newest photo. Tap to swipe the latest month from its **newest** item backwards. Going on to older months keeps that order |
 | R2 | Quick picks | A sideways row of tiles: **On This Day** (same date in earlier years), **Taken seconds apart**, **Old screenshots**, **Longest videos** (longest first), **Very short videos**, **Random**, **All items**. All but the last two are hidden when empty |
 | R3 | Months by year | One row per month: cover, name, count. A month you started says "142 of 310", and a finished one has a green tick. Tap to swipe it |
 | R4 | Browse a month | The grid icon on each row opens the month as a grid instead |
@@ -76,7 +76,7 @@ From top to bottom: close button, title with position, chute button; date line; 
 | D2 | Put in the chute | Swipe up or tap **Chute**. The card shrinks towards the chute button |
 | D3 | Look back | Swipe right. Shows the previous item and **changes nothing**: an item in the chute stays there and is marked *In chute*. Swipe up to leave it there, or left to take it out, which a short message confirms. Can be repeated to the beginning |
 | D3b | Undo | Tap **Undo**. Takes back your last decision, wherever you are now, and returns to that item. Can be repeated back to where this review started. A message says when the chute changed |
-| D4 | Order | A month runs from its first day to its last. *All items* and most categories run newest first. *Longest videos* and *Largest files* run biggest first |
+| D4 | Order | A month from the list runs from its first day to its last. *Latest* runs newest first (R1). *All items* and most categories run newest first. *Longest videos* and *Largest files* run biggest first |
 | D5 | Always from the start | Opening a month starts at its first item. Items already in the chute are skipped |
 | D5b | Continue | If you got further in that month before, a button offers **Continue at 143 of 310**. It disappears once you swipe. Jumping ahead doesn't count as progress, so nothing is skipped unnoticed |
 | D6 | Position | "12 of 80" under the title |
@@ -95,12 +95,12 @@ From top to bottom: close button, title with position, chute button; date line; 
 |---|---|
 | Distance to keep / to queue | 90 / 95 points |
 | Flick | The speed on release counts as extra distance (0.15 seconds' worth) |
-| Too short to count | Under 30 points, however fast |
+| Too short to count | Under 20 points, however fast |
 | Diagonals | One direction must be 1.15 times the other. In between, nothing is chosen and the card springs back |
 | Change of mind | Moving back towards the middle faster than 100 points per second cancels it. A finger drifting as it lifts doesn't |
 | Go back | 30% of the screen width, or a flick |
 
-The card follows the finger in any direction and tilts up to 10°. A badge (*Keep* in green, *Chute* in orange) fills in and the phone taps lightly once letting go would count, and more softly if you move back and it no longer would. The next card can be swiped before the last one has left the screen.
+The card follows the finger in any direction and tilts up to 10°. Moving up, an orange *Chute* badge fills in. Keeping has no badge. The phone taps lightly once letting go would count, and more softly if you move back and it no longer would. The next card can be swiped before the last one has left the screen.
 
 ---
 
@@ -118,7 +118,21 @@ The card follows the finger in any direction and tilts up to 10°. A badge (*Kee
 | V8 | Playback | Same controls as in the deck |
 | V9 | Hide controls | Tap once |
 | V9b | Sideways | Turn the phone to see wide photos and videos larger. Only this screen turns |
+| V11 | Make smaller | Videos only, see section 6b |
 | V10 | Close | Back button or drag down. On iOS 18 and later the photo shrinks back into its tile |
+
+### 6b. Making a video smaller
+
+Open it with the two-arrows button in the viewer, or by holding a video in any grid.
+
+| # | Feature | Behaviour |
+|---|---|---|
+| S1 | Choices | Up to three, each with an estimated size: **High quality** (same resolution), **Balanced** (at most 1080p) and **Smallest** (at most 720p). Only choices that save at least a fifth are offered. A compact video gets none |
+| S2 | What stays the same | Date, time and time zone, place, camera details, file name, file type (MOV, MP4 or M4V), length, frame rate, rotation, HDR colours, sound, favourite, and your own albums |
+| S3 | What happens | iOS can't replace a video in place. The app saves a second, smaller video and puts the **original in the chute**. Space is only freed once the chute is emptied and Recently Deleted is cleared |
+| S4 | Safety | The new file is read back before it is saved. If it is incomplete or not clearly smaller, nothing changes. **Stop** also changes nothing |
+| S5 | Not possible | Slow motion, cinematic and spatial videos, because they would lose their effect. The sheet says so |
+| S6 | Good to know | Uses HEVC, the format iPhones record in. The app has to stay open. Edits made in Photos become permanent in the smaller video. In Photos it counts as newly added, but sorts by its original date |
 
 ---
 
@@ -130,8 +144,8 @@ The card follows the finger in any direction and tilts up to 10°. A badge (*Kee
 | L2 | Scroll handle | Appears at the right edge while scrolling. Drag it to move through years quickly, with the month shown beside it |
 | L3 | Tile size | Pinch for 2, 3, 5 or 7 columns. The choice is remembered |
 | L4 | Marks on tiles | Video length, heart, and an orange tray for items in the chute. Hidden at 7 columns, except the tray. *Largest files* and *Large videos* show the size instead of the length |
-| L5 | Select | Tap **Select**, then tap or slide across items. Then share, favourite or send to the chute |
-| L6 | Long press | Review from here, Share, Favourite, Send to chute |
+| L5 | Select | Tap **Select**, then tap or slide across items. Zooming with two fingers never selects. Then share, favourite or send to the chute |
+| L6 | Long press | Review from here, Share, Make smaller (videos), Favourite, Send to chute |
 | L7 | Review these | Every grid has a button to swipe through exactly those items |
 | A1 | Main categories | Cover cards: Favourites, Videos, Screenshots, Live Photos |
 | A2 | Media types | Screen recordings, Portraits, Panoramas, Bursts, Selfies, RAW. Empty ones are hidden |
@@ -203,7 +217,7 @@ Charts use shades of white, so that no colour competes with the orange.
 
 ### Motion and touch
 
-- Cards move with springs and keep the finger's speed. Buttons dip slightly when pressed.
+- Cards move with springs, keep the finger's speed and ask for 120 frames per second on iPhones that have it. The card area never changes size while swiping. Buttons dip slightly when pressed.
 - Light taps when a swipe would count, when going back and when changing tile size.
 - With *Reduce Motion* on, cards fade instead of flying, and Live Photos don't start on their own.
 
@@ -238,8 +252,8 @@ The app sends nothing to any server of its own. iOS itself may fetch originals f
 
 **Testing**
 
-- Automatic tests run on every change to the code: 26 checks of the logic (including a damaged save file and 50,000 made-up items), and 7 walks through the real app covering swiping, looking back, undo, continuing, jumping, turning, viewer, albums, video, Live Photos, sharing, insights and real deletion.
-- They use an iPhone simulator on iOS 26 with 16 items.
+- Automatic tests run on every change to the code: 31 checks of the logic (including a damaged save file, 50,000 made-up items, and two videos whose details must survive), and 8 walks through the real app covering swiping, looking back, undo, continuing, jumping, turning, zooming, making a video smaller, viewer, albums, video, Live Photos, sharing, insights and real deletion.
+- They use an iPhone simulator on iOS 26 with 17 items.
 - **Not tested automatically:** iOS 16 to 18, very large libraries, iCloud-only items, battery use bursts, and how a swipe feels in the hand.
 
 ---
@@ -254,7 +268,7 @@ From research into similar apps in December 2026 and the first audit. The resear
 | N2 | **Strip of small photos** in the viewer, hidden with the other controls | Quick moves between nearby shots and inside a burst | Less room for the photo |
 
 **Later, if wanted:** add to album (inside the viewer), light appearance, iPad.
-**Dropped after the audit:** camera and lens statistics, and making videos smaller.
+**Dropped after the audit:** camera and lens statistics.
 
 **Left out on purpose:** daily goals, streaks, scores and automatic "delete all" suggestions. They push people to delete faster rather than better.
 
@@ -288,6 +302,7 @@ From research into similar apps in December 2026 and the first audit. The resear
 
 ## 14. Questions for the next audit
 
+0. Are the swipes smooth now? If not: is it the drag itself, the moment you let go, or the next photo appearing?
 1. Is **Continue** clear, or does it get in the way?
 2. Does looking back feel right now that it changes nothing?
 3. Do diagonal swipes spring back when you meant them?
