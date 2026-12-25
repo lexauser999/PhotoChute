@@ -51,10 +51,10 @@ final class ShrinkQueue: ObservableObject {
     init() {
         let center = NotificationCenter.default
         center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.wasLeft = true }
+            Task { @MainActor [weak self] in self?.wasLeft = true }
         }
         center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.next() }
+            Task { @MainActor [weak self] in self?.next() }
         }
     }
 
@@ -166,7 +166,7 @@ enum VideoLibrary {
     ) async -> AVURLAsset? {
         let answer = Answer()
         return await withTaskCancellationHandler {
-            await withCheckedContinuation { done in
+            await withCheckedContinuation { (done: CheckedContinuation<AVURLAsset?, Never>) in
                 guard answer.begin(done) else { return }
                 let options = PHVideoRequestOptions()
                 options.version = .current

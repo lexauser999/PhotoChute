@@ -179,8 +179,6 @@ struct ReviewView: View {
                 Label("Newest First", systemImage: "arrow.up.arrow.down")
             }
         }
-        .accessibilityElement(children: .ignore)
-        .accessibilityAddTraits(.isButton)
         .accessibilityLabel([
             item.month.title, itemCount(item.total),
             isFinished ? "Finished" : item.reached > 0 ? "\(item.reached.formatted()) reviewed" : nil,

@@ -251,7 +251,9 @@ final class PhotoChuteUITests: XCTestCase {
         grid.pinch(withScale: 2, velocity: 2)
         XCTAssertTrue(app.staticTexts["Tap to select"].exists)
         // Zooming may have scrolled, so only tiles clear of the bars are tapped.
-        let clear = app.cells.matching(identifier: "gridItem").allElementsBoundByIndex.map(\.frame)
+        // One of them is in the trash already.
+        let clear = app.cells.matching(identifier: "gridItem").allElementsBoundByIndex
+            .filter { ($0.value as? String)?.contains("trash") != true }.map(\.frame)
             .filter { $0.minY > 130 && $0.maxY < app.frame.height * 0.8 }
         XCTAssertGreaterThanOrEqual(clear.count, 2)
         for tile in clear.prefix(2) {
