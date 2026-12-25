@@ -28,6 +28,8 @@ struct MonthsView: View {
                     }
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(Color.canvas.ignoresSafeArea())
             .navigationTitle("Months")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

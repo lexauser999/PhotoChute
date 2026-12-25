@@ -253,7 +253,8 @@ struct DeckView: View {
                 if !wasArmed, progress >= 1 { Haptics.tick() }
             }
             .onEnded { value in
-                let isHorizontal = dragIsHorizontal ?? true
+                let isHorizontal = dragIsHorizontal
+                    ?? (abs(value.translation.width) > abs(value.translation.height))
                 let travel = isHorizontal ? value.translation.width : value.translation.height
                 let end = isHorizontal ? value.predictedEndTranslation.width : value.predictedEndTranslation.height
                 dragIsHorizontal = nil
