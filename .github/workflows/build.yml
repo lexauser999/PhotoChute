@@ -57,10 +57,29 @@ jobs:
           path: dist/PhotoChute.ipa
           if-no-files-found: error
 
+  unit:
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - run: swift test
+
   # Runs alongside the build, so the IPA doesn't wait for the simulator.
+  # Each group has its own simulator. A new UI test must be added to one of them.
   test:
+    name: test ${{ matrix.group }}
     runs-on: macos-26
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: deck
+            tests: test1Swiping test2MonthsAndFinishing
+          - group: library
+            tests: test3LibraryAndViewer test6Insights
+          - group: media
+            tests: test4AlbumsAndMedia test5LivePhoto test9EmptyingTheChute
     steps:
       - uses: actions/checkout@v7
 
@@ -71,9 +90,6 @@ jobs:
           echo "UDID=$UDID" >> "$GITHUB_ENV"
           xcrun simctl boot "$UDID"
 
-      - name: Unit tests
-        run: swift test
-
       - name: Generate Xcode project
         run: |
           brew install xcodegen
@@ -83,7 +99,9 @@ jobs:
         run: |
           xcrun simctl bootstatus "$UDID"
           xcrun simctl addmedia "$UDID" UITests/Media/*
-          xcodebuild test \
+          ONLY=()
+          for t in ${{ matrix.tests }}; do ONLY+=("-only-testing:PhotoChuteUITests/PhotoChuteUITests/$t"); done
+          xcodebuild test "${ONLY[@]}" \
             -project PhotoChute.xcodeproj \
             -scheme PhotoChute \
             -destination "id=$UDID" \
@@ -99,6 +117,6 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: ui-screenshots
+          name: ui-screenshots-${{ matrix.group }}
           path: build/screenshots
           if-no-files-found: ignore

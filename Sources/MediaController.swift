@@ -291,6 +291,9 @@ struct MediaBar: View {
         }
     }
 
+    /// The slider needs a range that isn't empty.
+    private func length(_ item: Item) -> Double { max(0.1, item.info.duration) }
+
     private var live: some View {
         HStack(spacing: 10) {
             Button { media.playLive() } label: {
