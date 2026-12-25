@@ -6,8 +6,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "1.4.0"
-    CURRENT_PROJECT_VERSION: "6"
+    MARKETING_VERSION: "1.5.0"
+    CURRENT_PROJECT_VERSION: "7"
 targets:
   PhotoChute:
     type: application
@@ -33,7 +33,7 @@ targets:
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         # Lets ProMotion iPhones move cards at 120 Hz.
         CADisableMinimumFrameDurationOnPhone: true
-        NSPhotoLibraryUsageDescription: PhotoChute shows your photos and videos, and deletes the ones you put in the chute, only when you empty it.
+        NSPhotoLibraryUsageDescription: PhotoChute shows your photos and videos, and deletes the ones you put in the trash, only when you empty it.
         NSPhotoLibraryAddUsageDescription: PhotoChute only saves to your library when you ask it to.
   PhotoChuteUITests:
     type: bundle.ui-testing

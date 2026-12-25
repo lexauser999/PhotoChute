@@ -36,6 +36,7 @@ struct PhotoChuteApp: App {
             UserDefaults.standard.removePersistentDomain(forName: Bundle.main.bundleIdentifier ?? "")
         }
         #endif
+        UINavigationBar.appearance().titleTextAttributes = [.font: UIFont.rounded(17, .semibold)]
         MediaController.useQuietAudio()
         ShareExport.purge()
     }

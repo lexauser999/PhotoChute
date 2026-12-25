@@ -213,7 +213,7 @@ final class CardView: UIView {
         animator.startAnimation()
     }
 
-    /// Only the chute gets a sign. Keeping is what happens to nearly every photo.
+    /// Only the trash gets a sign. Keeping is what happens to nearly every photo.
     func showBadge(_ decision: Decision?, progress: CGFloat, isArmed: Bool) {
         badge.alpha = decision == .chute ? min(1, progress * 1.8) : 0
         if decision == .chute, badge.set(isArmed: isArmed) { setNeedsLayout() }
@@ -229,14 +229,14 @@ final class CardView: UIView {
     }
 }
 
-/// Says that letting go would put the photo in the chute. Turns solid once it would.
+/// Says that letting go would put the photo in the trash. Turns solid once it would.
 private final class BadgeView: UIView {
     private let label = UILabel()
     private var shown: Bool?
 
     init() {
         super.init(frame: .zero)
-        label.font = .systemFont(ofSize: 22, weight: .bold)
+        label.font = .rounded(22, .bold)
         addSubview(label)
         layer.borderWidth = 2
         layer.cornerCurve = .continuous
@@ -249,18 +249,18 @@ private final class BadgeView: UIView {
         guard shown != isArmed else { return false }
         shown = isArmed
         let color = UIColor.queued
-        let ink = isArmed ? UIColor.black : color
+        let ink = isArmed ? UIColor.white : color
         let symbol = NSTextAttachment()
         symbol.image = UIImage(
-            systemName: "tray.and.arrow.down.fill",
+            systemName: "trash.fill",
             withConfiguration: UIImage.SymbolConfiguration(font: label.font)
         )?.withTintColor(ink, renderingMode: .alwaysOriginal)
         let text = NSMutableAttributedString(attachment: symbol)
-        text.append(NSAttributedString(string: "  Chute", attributes: [
+        text.append(NSAttributedString(string: "  Trash", attributes: [
             .foregroundColor: ink, .font: label.font as Any,
         ]))
         label.attributedText = text
-        backgroundColor = isArmed ? color : UIColor(white: 0, alpha: 0.7)
+        backgroundColor = isArmed ? UIColor(Color.deletion) : UIColor(white: 0, alpha: 0.7)
         layer.borderColor = color.cgColor
         transform = isArmed && !UIAccessibility.isReduceMotionEnabled ? CGAffineTransform(scaleX: 1.1, y: 1.1) : .identity
         return true
@@ -315,7 +315,7 @@ final class CardStageView: UIView, UIGestureRecognizerDelegate {
         accessibilityHint = "Opens full screen"
         accessibilityCustomActions = [
             UIAccessibilityCustomAction(name: "Keep") { [weak self] _ in self?.decide(.keep); return true },
-            UIAccessibilityCustomAction(name: "Put in the chute") { [weak self] _ in self?.decide(.chute); return true },
+            UIAccessibilityCustomAction(name: "Move to the trash") { [weak self] _ in self?.decide(.chute); return true },
             UIAccessibilityCustomAction(name: "Go back") { [weak self] _ in self?.goBack(); return true },
             UIAccessibilityCustomAction(name: "Undo") { [weak self] _ in self?.onUndo(); return true },
         ]
@@ -588,7 +588,7 @@ final class CardStageView: UIView, UIGestureRecognizerDelegate {
             speed.x = min(speed.x, -900)
             card.restyle(CGAffineTransform(rotationAngle: -10 * .pi / 180), duration: 0.32)
         } else {
-            // Shrinks into the chute button, top right.
+            // Shrinks into the trash button, top right.
             target = CGPoint(x: bounds.width * 0.38, y: -bounds.height / 2 - 60)
             speed.y = min(speed.y, -900)
             card.restyle(CGAffineTransform(scaleX: 0.08, y: 0.08), alpha: 0.3, duration: 0.38)

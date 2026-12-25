@@ -18,6 +18,7 @@ struct RootView: View {
         .foregroundColor(.white)
         .background(Color.canvas.ignoresSafeArea())
         .preferredColorScheme(.dark)
+        .appFont()
         .task { await model.start() }
         .onChange(of: scenePhase) { phase in if phase != .active { model.saveNow() } }
         .fullScreenCover(isPresented: Binding(
@@ -27,9 +28,10 @@ struct RootView: View {
 
     private var tabs: some View {
         TabView {
-            ReviewView(model: model, feed: model.feed).tabItem { Label("Review", systemImage: "rectangle.stack") }
-            LibraryView(model: model, feed: model.feed).tabItem { Label("Library", systemImage: "photo.on.rectangle") }
-            InsightsView(model: model, feed: model.feed).tabItem { Label("Insights", systemImage: "chart.bar") }
+            ReviewView(model: model, feed: model.feed).tabItem { Label("Review", systemImage: "rectangle.stack.fill") }
+            PhotosView(model: model).tabItem { Label("Photos", systemImage: "square.grid.2x2.fill") }
+            AlbumsView(model: model, feed: model.feed).tabItem { Label("Albums", systemImage: "square.stack.fill") }
+            InsightsView(model: model, feed: model.feed).tabItem { Label("Insights", systemImage: "chart.bar.fill") }
         }
         .tint(.white)
     }
@@ -37,9 +39,9 @@ struct RootView: View {
     private var welcome: some View {
         VStack(spacing: 20) {
             Spacer()
-            Image(systemName: "tray.and.arrow.down.fill").font(.system(size: 72)).foregroundColor(.queued)
+            Image(systemName: "photo.stack.fill").font(.system(size: 72)).foregroundColor(.white)
             Text("Clean up your photos,\none swipe at a time").font(.largeTitle.bold())
-            Text("Swipe left to keep. Swipe up to queue in the chute. Nothing is deleted until you empty the chute.")
+            Text("Swipe left to keep. Swipe up for the trash. Nothing is deleted until you empty the trash.")
                 .foregroundColor(.subdued)
             Spacer()
             Button { Task { await model.askForAccess() } } label: {
@@ -68,7 +70,19 @@ struct RootView: View {
     }
 }
 
-/// The chute, one tap away on every screen.
+/// What belongs at the top right of every screen.
+struct StatusButtons: View {
+    let model: GalleryModel
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ShrinkButton(model: model)
+            ChuteButton(model: model)
+        }
+    }
+}
+
+/// The trash, one tap away on every screen. The code calls it the chute, which is what the app is named after.
 struct ChuteButton: View {
     @ObservedObject var model: GalleryModel
     var onOpenChange: (Bool) -> Void = { _ in }
@@ -78,16 +92,16 @@ struct ChuteButton: View {
         let isEmpty = model.chute.isEmpty
         Button { isOpen = true } label: {
             HStack(spacing: 6) {
-                Image(systemName: isEmpty ? "tray" : "tray.full.fill")
+                Image(systemName: isEmpty ? "trash" : "trash.fill")
                 Text(model.chute.count.formatted()).monospacedDigit()
             }
             .font(.subheadline.weight(.semibold))
-            .foregroundColor(isEmpty ? .white : .queued)
+            .foregroundColor(.white)
             .padding(.horizontal, 6)
             .frame(minHeight: 44)
             .contentShape(Rectangle())
         }
-        .accessibilityLabel("Chute, \(itemCount(model.chute.count))")
+        .accessibilityLabel("Trash, \(itemCount(model.chute.count))")
         .accessibilityIdentifier("chute")
         .onChange(of: isOpen, perform: onOpenChange)
         .sheet(isPresented: $isOpen) { ChuteView(model: model) }

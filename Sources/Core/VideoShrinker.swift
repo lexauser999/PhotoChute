@@ -180,7 +180,7 @@ enum VideoShrinker {
         await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
             let open = OpenStreams(pairs.count) { done.resume() }
             for (index, (input, output)) in pairs.enumerated() {
-                input.requestMediaDataWhenReady(on: DispatchQueue(label: "shrink-\(index)", qos: .userInitiated)) {
+                input.requestMediaDataWhenReady(on: DispatchQueue(label: "shrink-\(index)", qos: .utility)) {
                     while input.isReadyForMoreMediaData {
                         let hasMore: Bool = autoreleasepool {
                             guard writer.status == .writing, let sample = output.copyNextSampleBuffer() else { return false }

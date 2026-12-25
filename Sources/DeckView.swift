@@ -6,6 +6,8 @@ struct DeckView: View {
     @StateObject private var parts = Parts()
     @State private var showsGallery = false
     @State private var toast: String?
+    @State private var infoItem: Item?
+    @State private var shrinkItem: Item?
     @Environment(\.scenePhase) private var scenePhase
 
     /// Created once and kept. Not observed here, so playback never redraws the deck.
@@ -23,7 +25,7 @@ struct DeckView: View {
         let deck = model.deck ?? Deck(scope: .all, ids: [], isQueued: { _ in false })
         let current = model.item(deck.current)
         VStack(spacing: 12) {
-            header(deck)
+            header(deck, current)
             // Everything around the card keeps its height. If the card changed size with every photo,
             // it would jump while the next one slides in.
             if let shown = current ?? model.item(deck.previous) {
@@ -72,7 +74,7 @@ struct DeckView: View {
                 if let current {
                     MediaBar(media: parts.media)
                     if !deck.hasMoved, current.info.kind == .photo {
-                        Text("Left to keep, up for the chute, right to go back")
+                        Text("Left to keep, up for the trash, right to go back")
                             .font(.footnote).foregroundColor(.subdued).lineLimit(1).minimumScaleFactor(0.7)
                     }
                 }
@@ -86,6 +88,10 @@ struct DeckView: View {
         .preferredColorScheme(.dark)
         .onChange(of: scenePhase) { parts.media.pause($0 != .active, for: .background) }
         .onDisappear { parts.media.stop() }
+        .appFont()
+        .sheet(item: $infoItem) { InfoView(item: $0) }
+        .sheet(item: $shrinkItem) { ShrinkView(item: $0, model: model) }
+        .onChange(of: shrinkItem != nil) { parts.media.pause($0, for: .covered) }
         .onChange(of: showsGallery) { parts.media.pause($0, for: .covered) }
         .sheet(isPresented: $showsGallery) {
             JumpSheet(model: model, scope: deck.scope, isDeck: true, current: deck.current) { model.jump(to: $0.id) }
@@ -95,7 +101,7 @@ struct DeckView: View {
     private func decide(_ decision: Decision, _ item: Item) -> Bool {
         let wasQueued = model.isQueued(item.id)
         guard model.swipe(decision, item) else { return false }
-        if wasQueued, decision == .keep { show("Taken out of the chute") }
+        if wasQueued, decision == .keep { show("Taken out of the trash") }
         return true
     }
 
@@ -110,7 +116,7 @@ struct DeckView: View {
             Haptics.tick()
         }
         if model.isQueued(last.id) != wasQueued {
-            show(wasQueued ? "Taken out of the chute" : "Back in the chute")
+            show(wasQueued ? "Taken out of the trash" : "Back in the trash")
         }
     }
 
@@ -127,18 +133,19 @@ struct DeckView: View {
         parts.media.pause(true, for: .covered)
         Viewer.open(model.deck?.ids ?? [item.id], at: item.id, model: model) { last in
             parts.media.pause(false, for: .covered)
-            // Carries on from the last item looked at, unless it was just put in the chute.
+            // Carries on from the last item looked at, unless it was just put in the trash.
             if !model.isQueued(last) { model.jump(to: last) }
         }
     }
 
     // MARK: Pieces
 
-    private func header(_ deck: Deck) -> some View {
+    private func header(_ deck: Deck, _ current: Item?) -> some View {
         ZStack {
             Button { showsGallery = true } label: {
                 VStack(spacing: 1) {
-                    JumpTitle(text: deck.scope.title)
+                    // In the whole library, the month says more than "All items".
+                    JumpTitle(text: deck.scope == .all ? current?.info.month.title ?? deck.scope.title : deck.scope.title)
                     Text("\(min(deck.position + 1, deck.ids.count).formatted()) of \(deck.ids.count.formatted())")
                         .font(.subheadline.monospacedDigit())
                         .foregroundColor(.subdued)
@@ -150,13 +157,14 @@ struct DeckView: View {
             .accessibilityElement(children: .combine)
             .accessibilityHint("Shows all of them, to go to one")
             .accessibilityIdentifier("deckTitle")
-            .padding(.horizontal, 80)
+            .padding(.horizontal, 92)
             HStack {
                 Button { model.closeDeck() } label: {
                     Image(systemName: "xmark").font(.headline).frame(width: 44, height: 44).contentShape(Rectangle())
                 }
                 .accessibilityLabel("Close")
                 .accessibilityIdentifier("closeDeck")
+                ShrinkButton(model: model)
                 Spacer()
                 ChuteButton(model: model) { parts.media.pause($0, for: .covered) }
             }
@@ -180,15 +188,32 @@ struct DeckView: View {
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("date")
             Spacer()
-            Button { model.setFavourite(!isFavourite, for: [item]) } label: {
-                Image(systemName: isFavourite ? "heart.fill" : "heart")
-                    .foregroundColor(isFavourite ? .pink : .white)
-                    .font(.title3).frame(width: 44, height: 44).contentShape(Rectangle())
+            // No gaps between these, since each one is wide enough to hit.
+            HStack(spacing: 0) {
+                Button { model.setFavourite(!isFavourite, for: [item]) } label: {
+                    icon(isFavourite ? "heart.fill" : "heart").foregroundColor(isFavourite ? .pink : .white)
+                }
+                .accessibilityLabel(isFavourite ? "Remove from favourites" : "Favourite")
+                .accessibilityIdentifier("favourite")
+                ShareButton(items: { [item] }) { icon("square.and.arrow.up") }
+                Menu {
+                    Button { infoItem = item } label: { Label("Info", systemImage: "info.circle") }
+                    if item.info.kind == .video {
+                        Button { shrinkItem = item } label: {
+                            Label("Make Smaller", systemImage: "arrow.down.right.and.arrow.up.left")
+                        }
+                    }
+                } label: { icon("ellipsis") }
+                    .accessibilityLabel("More")
+                    .accessibilityIdentifier("more")
             }
-            .accessibilityLabel(isFavourite ? "Remove from favourites" : "Favourite")
-            .accessibilityIdentifier("favourite")
         }
-        .padding(.horizontal, 16)
+        .padding(.leading, 16)
+        .padding(.trailing, 8)
+    }
+
+    private func icon(_ name: String) -> some View {
+        Image(systemName: name).font(.title3).frame(width: 42, height: 44).contentShape(Rectangle())
     }
 
     private func controls(_ deck: Deck, _ current: Item?) -> some View {
@@ -198,9 +223,9 @@ struct DeckView: View {
             control("Undo", icon: "arrow.uturn.backward", color: .white) { undo() }
                 // While iOS deletes the chute, nothing in it can come back.
                 .disabled(deck.actions.isEmpty || model.isEmptying)
-            control("Chute", id: "queue", icon: "tray.and.arrow.down.fill", color: .queued) { parts.stage.view?.decide(.chute) }
+            control("Trash", id: "queue", icon: "trash.fill", color: .queued) { parts.stage.view?.decide(.chute) }
                 .disabled(current == nil)
-                .accessibilityHint("Puts it in the chute")
+                .accessibilityHint("Nothing is deleted yet")
         }
         .padding(.horizontal, 16)
         .padding(.bottom, 8)
@@ -229,7 +254,7 @@ struct DeckView: View {
             Image(systemName: "checkmark.circle.fill").font(.system(size: 64)).foregroundColor(.kept)
             Text(deck.ids.isEmpty ? "Nothing to review" : "End of \(deck.scope.title)").font(.title.bold())
             if queued > 0 {
-                Text("\(itemCount(queued)) in the chute").foregroundColor(.subdued)
+                Text("\(itemCount(queued)) in the trash").foregroundColor(.subdued)
             }
             VStack(spacing: 10) {
                 if let next {

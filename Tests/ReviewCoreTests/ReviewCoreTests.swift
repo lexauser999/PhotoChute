@@ -353,4 +353,19 @@ final class LibraryTests: XCTestCase {
         XCTAssertTrue(series.isEmpty)
         XCTAssertLessThan(seconds, 10)
     }
+
+    func testRecent() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        func info(_ id: String, daysAgo: Double?) -> MediaInfo {
+            var info = MediaInfo(id: id)
+            info.date = daysAgo.map { now.addingTimeInterval(-$0 * 86_400) }
+            return info
+        }
+        XCTAssertEqual(Recent.ids(in: [info("a", daysAgo: 0), info("b", daysAgo: 6.9), info("c", daysAgo: 7.1)], now: now), ["a", "b"])
+        // Nothing new for a while: the last week that has something.
+        XCTAssertEqual(Recent.ids(in: [info("a", daysAgo: 100), info("b", daysAgo: 104), info("c", daysAgo: 108)], now: now), ["a", "b"])
+        // A wrong date in the future must not hide what is really recent.
+        XCTAssertEqual(Recent.ids(in: [info("x", daysAgo: -900), info("a", daysAgo: 1), info("b", daysAgo: 9)], now: now), ["x", "a"])
+        XCTAssertEqual(Recent.ids(in: [info("a", daysAgo: nil)], now: now), [])
+    }
 }

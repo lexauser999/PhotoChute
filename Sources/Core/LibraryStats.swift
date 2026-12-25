@@ -121,3 +121,16 @@ enum QuickSeries {
         return photos.indices.filter { isClose($0, $0 - 1) || isClose($0, $0 + 1) }.map { photos[$0].id }
     }
 }
+
+/// The last week with photos in it, so there is always something recent to look at.
+enum Recent {
+    static let span: TimeInterval = 7 * 86_400
+
+    /// Expects items sorted newest first. A date in the future, from a wrong clock, doesn't count as the newest.
+    static func ids(in infos: [MediaInfo], now: Date) -> [String] {
+        guard let newest = infos.lazy.compactMap(\.date).first(where: { $0 <= now }) else { return [] }
+        return infos.lazy.filter { $0.date != nil }.prefix { $0.date! > newest.addingTimeInterval(-span) }.map(\.id)
+    }
+
+    static func isThisWeek(_ date: Date, now: Date) -> Bool { now.timeIntervalSince(date) < span }
+}

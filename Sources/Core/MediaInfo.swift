@@ -48,6 +48,8 @@ enum Category: String, CaseIterable, Identifiable {
 /// A part of the library that can be browsed or reviewed.
 enum Scope: Hashable {
     case all, random, longestVideos
+    /// The newest photos, a week's worth.
+    case recent
     /// Everything, largest file first.
     case largest
     case quickSeries, oldScreenshots, shortVideos, largeVideos

@@ -1,5 +1,6 @@
 import SwiftUI
 
+/// The trash: everything that waits to be deleted.
 struct ChuteView: View {
     @ObservedObject var model: GalleryModel
     @Environment(\.dismiss) private var dismiss
@@ -17,7 +18,7 @@ struct ChuteView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color.canvas.ignoresSafeArea())
-            .navigationTitle("Chute")
+            .navigationTitle("Trash")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -26,6 +27,7 @@ struct ChuteView: View {
             }
         }
         .preferredColorScheme(.dark)
+        .appFont()
         .interactiveDismissDisabled(isLocked)
         .task(id: model.chute.count) {
             let assets = await PhotoLibrary.withHiddenFrames(model.chute.map(\.asset))
@@ -37,11 +39,11 @@ struct ChuteView: View {
 
     private var empty: some View {
         EmptyNote(
-            icon: model.lastDeleted > 0 ? "checkmark.circle.fill" : "tray",
-            title: "The chute is empty",
+            icon: model.lastDeleted > 0 ? "checkmark.circle.fill" : "trash",
+            title: "The trash is empty",
             text: model.lastDeleted > 0
                 ? "\(itemCount(model.lastDeleted)) deleted. The space is free once they leave Recently Deleted in the Photos app, after about 30 days."
-                : "Swipe a photo up to queue it here. Nothing is deleted until you empty the chute.",
+                : "Swipe a photo up to put it here. Nothing is deleted until you empty the trash.",
             color: model.lastDeleted > 0 ? .kept : .subdued)
     }
 
@@ -93,7 +95,7 @@ struct ChuteView: View {
         let favourites = model.chute.filter { model.isFavourite($0) }.count
         return VStack(spacing: 10) {
             if model.isDeleteSlow {
-                Text("Still waiting for iOS. You can close this and keep reviewing. If nothing happens, reopen PhotoChute; your chute is saved.")
+                Text("Still waiting for iOS. You can close this and keep reviewing. If nothing happens, reopen PhotoChute; your trash is saved.")
                     .font(.footnote)
             } else if favourites > 0 {
                 Label("Includes \(favourites.formatted()) of your favourites", systemImage: "heart.fill")

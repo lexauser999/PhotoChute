@@ -10,7 +10,7 @@ struct InsightsView: View {
 
     private enum Measure: String, CaseIterable { case items = "Items", space = "Space" }
 
-    /// White at different strengths, so no colour competes with the chute's orange.
+    /// White at different strengths, so no colour competes with the trash's red.
     private let shades: [LibraryStats.Group: Double] = [.videos: 0.95, .photos: 0.6, .livePhotos: 0.38, .screenshots: 0.2]
 
     var body: some View {
@@ -32,9 +32,7 @@ struct InsightsView: View {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 12)
             }
-            .background(Color.canvas.ignoresSafeArea())
-            .navigationTitle("Insights")
-            .toolbar { ToolbarItem(placement: .navigationBarTrailing) { ChuteButton(model: model) } }
+            .page("Insights", model: model)
             .navigationDestination(for: Scope.self) { ScopeView(model: model, scope: $0) }
         }
         .task(id: model.version) { await model.measure() }
@@ -115,7 +113,7 @@ struct InsightsView: View {
             VStack(spacing: 8) {
                 ForEach(stats.largest, id: \.self) { id in
                     if let item = model.item(id) {
-                        Button { Viewer.open(stats.largest, at: id, model: model) } label: { fileRow(item) }
+                        Button { model.review(.largest, ids: stats.largest, from: id) } label: { fileRow(item) }
                             .buttonStyle(CardButtonStyle())
                     }
                 }
@@ -237,7 +235,7 @@ struct InsightsView: View {
                         }
                     }
                     if let longest = stats.longestVideo, let item = model.item(longest.id) {
-                        Button { Viewer.open([item.id], at: item.id, model: model) } label: {
+                        Button { model.review(.longestVideos, from: item.id) } label: {
                             fact("Longest video", durationText(longest.duration))
                         }
                     }

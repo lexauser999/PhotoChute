@@ -2,26 +2,18 @@ import MapKit
 import Photos
 import SwiftUI
 
-/// Opens photos full screen, from any screen.
+/// Looks at a photo without anything around it, to zoom in. Everything else is done in the deck.
 @MainActor
 enum Viewer {
-    /// `source` returns the tile a photo grows out of and shrinks back into.
     static func open(
-        _ ids: [String], at id: String, model: GalleryModel,
-        source: ((String) -> UIView?)? = nil, onClose: @escaping (String) -> Void = { _ in }
+        _ ids: [String], at id: String, model: GalleryModel, onClose: @escaping (String) -> Void = { _ in }
     ) {
         guard let index = ids.firstIndex(of: id), let front = Presenter.front else { return }
         let state = ViewerState(ids: ids, index: index)
-        var hasTransition = false
         let host = UIHostingController(rootView: ViewerView(model: model, state: state, onClose: onClose))
         host.modalPresentationStyle = .fullScreen
         host.view.backgroundColor = .black
-        if #available(iOS 18, *), let source {
-            // Also lets a downward drag close it.
-            host.preferredTransition = .zoom { _ in source(state.id) }
-            hasTransition = true
-        }
-        state.needsOwnDrag = !hasTransition
+        host.modalTransitionStyle = .crossDissolve
         state.close = { [weak host] in
             AppDelegate.allowLandscape(false)
             host?.dismiss(animated: true)
@@ -33,23 +25,12 @@ enum Viewer {
 
 @MainActor
 final class ViewerState: ObservableObject {
-    /// Changes when someone goes to a month that wasn't part of what they were looking at.
-    @Published private(set) var ids: [String]
+    let ids: [String]
     @Published var index: Int
     @Published var showsControls = true
     let media = MediaController()
-    var needsOwnDrag = false
     var close: () -> Void = {}
-    /// Set by the pager.
-    var showPage: (Int) -> Void = { _ in }
     var id: String { ids[index] }
-
-    func jump(to id: String, orWithin others: [String]) {
-        if !ids.contains(id) { ids = others }
-        guard let new = ids.firstIndex(of: id) else { return }
-        index = new
-        showPage(new)
-    }
 
     init(ids: [String], index: Int) {
         self.ids = ids
@@ -61,9 +42,6 @@ struct ViewerView: View {
     @ObservedObject var model: GalleryModel
     @ObservedObject var state: ViewerState
     let onClose: (String) -> Void
-    @State private var showsInfo = false
-    @State private var showsMonth = false
-    @State private var showsShrink = false
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
@@ -74,7 +52,7 @@ struct ViewerView: View {
                 VStack(spacing: 0) {
                     top(item)
                     Spacer()
-                    bottom(item)
+                    bottom
                 }
                 .opacity(state.showsControls ? 1 : 0)
                 .animation(.easeInOut(duration: 0.2), value: state.showsControls)
@@ -82,23 +60,8 @@ struct ViewerView: View {
         }
         .foregroundColor(.white)
         .preferredColorScheme(.dark)
+        .appFont()
         .statusBarHidden(!state.showsControls)
-        .sheet(isPresented: $showsInfo) {
-            if let item = model.item(state.id) { InfoView(item: item) }
-        }
-        .sheet(isPresented: $showsShrink) {
-            if let item = model.item(state.id) { ShrinkView(item: item, model: model) }
-        }
-        .onChange(of: showsShrink) { state.media.pause($0, for: .covered) }
-        .sheet(isPresented: $showsMonth) {
-            if let item = model.item(state.id) {
-                let scope = Scope.month(item.info.month)
-                JumpSheet(model: model, scope: scope, current: item.id) {
-                    state.jump(to: $0.id, orWithin: model.items(in: scope).map(\.id))
-                }
-            }
-        }
-        .onChange(of: showsMonth) { state.media.pause($0, for: .covered) }
         .onChange(of: scenePhase) { state.media.pause($0 != .active, for: .background) }
         .onDisappear {
             AppDelegate.allowLandscape(false)
@@ -109,33 +72,29 @@ struct ViewerView: View {
     }
 
     private func top(_ item: Item) -> some View {
-        ZStack {
-            Button { showsMonth = true } label: {
-                VStack(spacing: 1) {
-                    JumpTitle(text: item.day)
-                    HStack(spacing: 0) {
-                        Text([item.time, state.ids.count > 1 ? "\((state.index + 1).formatted()) of \(state.ids.count.formatted())" : nil]
-                            .compactMap { $0 }.joined(separator: "  ·  "))
-                        FileSizeText(item: item, before: "  ·  ")
-                    }
-                    .font(.caption.monospacedDigit()).opacity(0.75)
-                }
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
-            }
-            .accessibilityElement(children: .combine)
-            .accessibilityHint("Shows all of \(item.info.month.title)")
-            .accessibilityIdentifier("viewerDate")
-            .padding(.horizontal, 60)
-            HStack {
-                Button { state.close() } label: {
-                    Image(systemName: "chevron.left").font(.headline).frame(width: 44, height: 44)
-                        .background(.black.opacity(0.4), in: Circle())
-                }
+        let isQueued = model.isQueued(item.id)
+        return HStack {
+            Button { state.close() } label: { round("chevron.down") }
                 .accessibilityLabel("Close")
                 .accessibilityIdentifier("closeViewer")
-                Spacer()
+            Spacer()
+            VStack(spacing: 1) {
+                Text(item.moment).font(.headline).lineLimit(1).minimumScaleFactor(0.7)
+                if state.ids.count > 1 {
+                    Text("\((state.index + 1).formatted()) of \(state.ids.count.formatted())")
+                        .font(.caption.monospacedDigit()).opacity(0.75)
+                }
             }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("viewerDate")
+            Spacer()
+            // Zooming in is often what decides it.
+            Button {
+                Haptics.tick()
+                model.setQueued(!isQueued, for: [item])
+            } label: { round(isQueued ? "trash.fill" : "trash", isOn: isQueued) }
+                .accessibilityLabel(isQueued ? "Take out of the trash" : "Move to the trash")
+                .accessibilityIdentifier("viewerChute")
         }
         .padding(.horizontal, 12)
         .padding(.bottom, 24)
@@ -146,60 +105,21 @@ struct ViewerView: View {
         }
     }
 
-    private func bottom(_ item: Item) -> some View {
-        let isFavourite = model.isFavourite(item)
-        let isQueued = model.isQueued(item.id)
-        return VStack(spacing: 8) {
-            if item.info.isBurst || item.info.isScreenCapture || item.info.isPanorama {
-                FactPills(model: model, item: item)
-            }
-            MediaBar(media: state.media)
-            HStack {
-                ShareButton(items: { [item] }) { icon("square.and.arrow.up") }
-                Spacer()
-                Button { model.setFavourite(!isFavourite, for: [item]) } label: {
-                    icon(isFavourite ? "heart.fill" : "heart").foregroundColor(isFavourite ? .pink : .white)
-                }
-                .accessibilityLabel(isFavourite ? "Remove from favourites" : "Favourite")
-                .accessibilityIdentifier("viewerFavourite")
-                Spacer()
-                Button { showsInfo = true } label: { icon("info.circle") }
-                    .accessibilityLabel("Info")
-                    .accessibilityIdentifier("info")
-                Spacer()
-                if item.info.kind == .video {
-                    Button { showsShrink = true } label: { icon("arrow.down.right.and.arrow.up.left") }
-                        .accessibilityLabel("Make smaller")
-                        .accessibilityIdentifier("shrink")
-                    Spacer()
-                }
-                Button {
-                    Haptics.tick()
-                    model.setQueued(!isQueued, for: [item])
-                } label: {
-                    Label(isQueued ? "In chute" : "Chute", systemImage: isQueued ? "tray.full.fill" : "tray.and.arrow.down.fill")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundColor(isQueued ? .canvas : .queued)
-                        .padding(.horizontal, 16)
-                        .frame(minHeight: 44)
-                        .background(isQueued ? Color.queued : Color.white.opacity(0.14), in: Capsule())
-                }
-                .accessibilityHint(isQueued ? "Takes it out of the chute" : "Puts it in the chute")
-                .accessibilityIdentifier("viewerChute")
-            }
-        }
-        .padding(.horizontal, 16)
-        .padding(.top, 32)
-        .padding(.bottom, 8)
-        .background {
-            LinearGradient(colors: [.clear, .black.opacity(0.8)], startPoint: .top, endPoint: .bottom)
-                .ignoresSafeArea()
-                .allowsHitTesting(false)
-        }
+    private func round(_ name: String, isOn: Bool = false) -> some View {
+        Image(systemName: name).font(.headline).frame(width: 44, height: 44)
+            .background(isOn ? Color.deletion : .black.opacity(0.4), in: Circle())
     }
 
-    private func icon(_ name: String) -> some View {
-        Image(systemName: name).font(.title3).frame(width: 44, height: 44).contentShape(Rectangle())
+    private var bottom: some View {
+        MediaBar(media: state.media)
+            .padding(.horizontal, 16)
+            .padding(.top, 32)
+            .padding(.bottom, 8)
+            .background {
+                LinearGradient(colors: [.clear, .black.opacity(0.8)], startPoint: .top, endPoint: .bottom)
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
+            }
     }
 }
 
@@ -222,12 +142,7 @@ private struct Pager: UIViewControllerRepresentable {
             pager.setViewControllers([first], direction: .forward, animated: false)
             Task { @MainActor in coordinator.play(first) }
         }
-        state.showPage = { [weak pager, weak coordinator] index in
-            guard let pager, let coordinator, let page = coordinator.page(index) else { return }
-            pager.setViewControllers([page], direction: .forward, animated: false)
-            coordinator.play(page)
-        }
-        if state.needsOwnDrag { coordinator.addDrag(to: pager) }
+        coordinator.addDrag(to: pager)
         return pager
     }
 
@@ -271,7 +186,7 @@ private struct Pager: UIViewControllerRepresentable {
             play(page)
         }
 
-        // MARK: Drag down to close, where iOS doesn't provide it
+        // MARK: Drag down to close
 
         func addDrag(to pager: UIPageViewController) {
             self.pager = pager
@@ -436,7 +351,7 @@ private final class ZoomScrollView: UIScrollView, UIScrollViewDelegate {
 
 // MARK: Info
 
-private struct InfoView: View {
+struct InfoView: View {
     let item: Item
     @State private var name: String?
     @State private var bytes: Int64?
@@ -465,7 +380,7 @@ private struct InfoView: View {
                             coordinateRegion: .constant(MKCoordinateRegion(
                                 center: coordinate, latitudinalMeters: 2000, longitudinalMeters: 2000)),
                             annotationItems: [Place(coordinate: coordinate)]
-                        ) { MapMarker(coordinate: $0.coordinate, tint: .orange) }
+                        ) { MapMarker(coordinate: $0.coordinate, tint: .red) }
                             .frame(height: 200)
                             .listRowInsets(EdgeInsets())
                     }
@@ -478,6 +393,7 @@ private struct InfoView: View {
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } } }
         }
         .preferredColorScheme(.dark)
+        .appFont()
         .presentationDetents([.medium, .large])
         .task {
             let asset = item.asset

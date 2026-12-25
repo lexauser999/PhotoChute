@@ -6,7 +6,7 @@ import SwiftUI
 /// Plays the one video or Live Photo that is on screen, inside a view it is given.
 @MainActor
 final class MediaController: ObservableObject {
-    enum Phase: Equatable { case idle, loading(Double?), inCloud, ready, failed }
+    enum Phase: Equatable { case idle, loading(Double?), ready, failed }
 
     enum PauseReason { case background, covered }
 
@@ -59,7 +59,7 @@ final class MediaController: ObservableObject {
             guard token == current else { return }
             detach()
             guard let item = self.item else { return }
-            if item.info.kind == .video { loadVideo(item, allowDownload: false) } else { loadLive(item) }
+            if item.info.kind == .video { loadVideo(item) } else { loadLive(item) }
         }
     }
 
@@ -138,16 +138,18 @@ final class MediaController: ObservableObject {
 
     // MARK: Videos
 
-    func download() {
-        if let item { loadVideo(item, allowDownload: true) }
+    func tryAgain() {
+        guard phase == .failed, let item else { return }
+        if item.info.kind == .video { loadVideo(item) } else { loadLive(item) }
     }
 
-    private func loadVideo(_ item: Item, allowDownload: Bool) {
+    /// Also from iCloud, where it starts to play before all of it has arrived.
+    private func loadVideo(_ item: Item) {
         let current = token
         phase = .loading(nil)
         let options = PHVideoRequestOptions()
         options.deliveryMode = .automatic
-        options.isNetworkAccessAllowed = allowDownload
+        options.isNetworkAccessAllowed = true
         options.progressHandler = { [weak self] value, _, _, _ in
             DispatchQueue.main.async {
                 guard let self, self.token == current, case .loading = self.phase else { return }
@@ -156,14 +158,13 @@ final class MediaController: ObservableObject {
         }
         request = PHImageManager.default().requestPlayerItem(
             forVideo: item.asset, options: options
-        ) { [weak self] playerItem, info in
-            let inCloud = info?[PHImageResultIsInCloudKey] as? Bool ?? false
+        ) { [weak self] playerItem, _ in
             DispatchQueue.main.async {
                 guard let self, self.token == current else { return }
                 if let playerItem {
                     self.start(playerItem)
                 } else {
-                    self.phase = inCloud && !allowDownload ? .inCloud : .failed
+                    self.phase = .failed
                 }
             }
         }
@@ -298,13 +299,10 @@ struct MediaBar: View {
             Text(durationText(item.info.duration)).foregroundColor(.subdued)
             icon(media.isSoundOn ? "speaker.wave.2.fill" : "speaker.slash.fill",
                  label: media.isSoundOn ? "Mute" : "Turn sound on") { media.toggleSound() }
-        case .inCloud:
-            Button { media.download() } label: {
-                Label("Load from iCloud (\(durationText(item.info.duration)))", systemImage: "icloud.and.arrow.down")
-                    .frame(minHeight: 44)
-            }
         case .failed:
-            Text("This video couldn't be loaded").foregroundColor(.subdued)
+            Button { media.tryAgain() } label: {
+                Label("Couldn't load. Try again", systemImage: "arrow.clockwise").frame(minHeight: 44)
+            }
         case .loading(let progress?):
             ProgressLine(done: progress).frame(width: 120)
             Text("Loading from iCloud").foregroundColor(.subdued)

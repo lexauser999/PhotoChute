@@ -108,7 +108,10 @@ enum PhotoLibrary {
                 contents.categories[category, default: Summary()].add(item)
             }
         }
-        let series = QuickSeries.ids(in: contents.items.map(\.info))
+        let infos = contents.items.map(\.info)
+        let recent = Recent.ids(in: infos, now: now)
+        if !recent.isEmpty { contents.targets[.recent] = recent }
+        let series = QuickSeries.ids(in: infos)
         if !series.isEmpty { contents.targets[.quickSeries] = series }
         return contents
     }

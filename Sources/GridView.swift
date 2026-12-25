@@ -12,7 +12,7 @@ struct GridView: UIViewControllerRepresentable {
     let scope: Scope
     /// The item to scroll to and outline.
     var focus: String?
-    /// Replaces opening the viewer.
+    /// Replaces opening the item.
     var onPick: ((Item) -> Void)?
 
     func makeUIViewController(context: Context) -> GridController { GridController(model: model) }
@@ -25,6 +25,7 @@ struct GridView: UIViewControllerRepresentable {
         grid.onSelect = { selected = $0 }
         grid.show(items, hasMonths: hasMonths)
         grid.setSelecting(isSelecting)
+        grid.reveal(model.lastExit)
     }
 }
 
@@ -59,6 +60,7 @@ final class GridController: UICollectionViewController, UICollectionViewDataSour
 
     init(model: GalleryModel) {
         self.model = model
+        seenExit = model.lastExit?.token
         super.init(collectionViewLayout: UICollectionViewFlowLayout())
     }
 
@@ -292,7 +294,8 @@ final class GridController: UICollectionViewController, UICollectionViewDataSour
         view.deselectItem(at: path, animated: false)
         guard let item = item(at: path) else { return }
         if let onPick { return onPick(item) }
-        Viewer.open(items.map(\.id), at: item.id, model: model, source: { [weak self] id in self?.tile(for: id) })
+        // The same screen as when reviewing, so an item looks and works the same everywhere.
+        model.review(scope, ids: items.map(\.id), from: item.id)
     }
 
     override func collectionView(_ view: UICollectionView, didDeselectItemAt path: IndexPath) {
@@ -337,14 +340,17 @@ final class GridController: UICollectionViewController, UICollectionViewDataSour
         }
     }
 
-    /// Scrolls to the photo the viewer ended on, so it can shrink back into its own place.
-    private func tile(for id: String) -> UIView? {
-        guard let path = path(of: id) else { return nil }
+    private var seenExit: UUID?
+
+    /// After the deck closes, the place it ended on is in view.
+    func reveal(_ exit: GalleryModel.DeckExit?) {
+        guard let exit, exit.token != seenExit else { return }
+        seenExit = exit.token
+        guard exit.scope == scope, let path = path(of: exit.id) else { return }
+        collectionView.layoutIfNeeded()
         if !collectionView.indexPathsForVisibleItems.contains(path) {
             collectionView.scrollToItem(at: path, at: .centeredVertically, animated: false)
-            collectionView.layoutIfNeeded()
         }
-        return collectionView.cellForItem(at: path)
     }
 
     // MARK: Long press
@@ -359,10 +365,6 @@ final class GridController: UICollectionViewController, UICollectionViewDataSour
         let scope = self.scope
         return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
             var actions = [
-                UIAction(title: "Review from Here", image: UIImage(systemName: "rectangle.stack")) { _ in
-                    // From the whole library, a month is a part that can be finished.
-                    model.review(scope == .all ? .month(item.info.month) : scope, from: item.id)
-                },
                 UIAction(title: "Share", image: UIImage(systemName: "square.and.arrow.up")) { _ in
                     Task { await share([item]) }
                 },
@@ -371,14 +373,19 @@ final class GridController: UICollectionViewController, UICollectionViewDataSour
                     image: UIImage(systemName: isFavourite ? "heart.slash" : "heart")
                 ) { _ in model.setFavourite(!isFavourite, for: [item]) },
                 UIAction(
-                    title: isQueued ? "Take out of Chute" : "Send to Chute",
-                    image: UIImage(systemName: isQueued ? "tray.and.arrow.up" : "tray.and.arrow.down")
+                    title: isQueued ? "Take out of Trash" : "Move to Trash",
+                    image: UIImage(systemName: isQueued ? "trash.slash" : "trash")
                 ) { _ in model.setQueued(!isQueued, for: [item]) },
             ]
             if item.info.kind == .video {
                 actions.insert(UIAction(
                     title: "Make Smaller", image: UIImage(systemName: "arrow.down.right.and.arrow.up.left")
-                ) { _ in ShrinkView.open(item, model: model) }, at: 2)
+                ) { _ in ShrinkView.open(item, model: model) }, at: 1)
+            }
+            if scope == .all {
+                actions.insert(UIAction(
+                    title: "Review \(item.info.month.title)", image: UIImage(systemName: "rectangle.stack")
+                ) { _ in model.review(.month(item.info.month)) }, at: 0)
             }
             return UIMenu(children: actions)
         }
@@ -460,7 +467,7 @@ final class GridCell: UICollectionViewCell {
     private let shade = CAGradientLayer()
     private let duration = UILabel()
     private let heart = UIImageView(image: UIImage(systemName: "heart.fill"))
-    private let queued = UIImageView(image: UIImage(systemName: "tray.fill"))
+    private let queued = UIImageView(image: UIImage(systemName: "trash.fill"))
     private let check = UIImageView()
     private var id: String?
     private var isCurrent = false
@@ -479,10 +486,10 @@ final class GridCell: UICollectionViewCell {
         duration.textColor = .white
         duration.textAlignment = .right
         heart.tintColor = .white
-        queued.tintColor = .black
-        queued.backgroundColor = .queued
+        queued.tintColor = .white
+        queued.backgroundColor = UIColor(Color.deletion)
         queued.contentMode = .center
-        queued.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold)
+        queued.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
         queued.clipsToBounds = true
         for view in [duration, heart, queued, check] { contentView.addSubview(view) }
         isAccessibilityElement = true
@@ -527,7 +534,7 @@ final class GridCell: UICollectionViewCell {
         queued.isHidden = !isQueued
         imageView.alpha = isQueued ? 0.45 : 1
         shade.isHidden = duration.text == nil && heart.isHidden
-        accessibilityValue = [isFavourite ? "favourite" : nil, isQueued ? "in the chute" : nil]
+        accessibilityValue = [isFavourite ? "favourite" : nil, isQueued ? "in the trash" : nil]
             .compactMap { $0 }.joined(separator: ", ")
     }
 
@@ -535,10 +542,10 @@ final class GridCell: UICollectionViewCell {
         super.updateConfiguration(using: state)
         check.isHidden = !state.isEditing
         check.image = UIImage(systemName: state.isSelected ? "checkmark.circle.fill" : "circle")
-        check.tintColor = state.isSelected ? .queued : .white
+        check.tintColor = state.isSelected ? .systemBlue : .white
         let isChosen = state.isEditing && state.isSelected
         contentView.layer.borderWidth = isChosen || isCurrent ? 3 : 0
-        contentView.layer.borderColor = (isChosen ? UIColor.queued : .white).cgColor
+        contentView.layer.borderColor = (isChosen ? UIColor.systemBlue : .white).cgColor
     }
 
     override func prepareForReuse() {

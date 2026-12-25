@@ -21,11 +21,14 @@ struct Deck {
     /// What was passed since the start or the last jump, most recent last.
     private var trail: [String] = []
     private(set) var actions: [Action] = []
+    /// Someone picked the item to start with.
+    let startsAtChoice: Bool
 
     init(scope: Scope, ids: [String], isReversed: Bool = false, from first: String? = nil, isQueued: Test) {
         self.scope = scope
         self.ids = isReversed ? ids.reversed() : ids
         self.isReversed = isReversed
+        startsAtChoice = first != nil
         let all = self.ids
         position = first.flatMap { all.firstIndex(of: $0) } ?? all.firstIndex { !isQueued($0) } ?? all.count
     }

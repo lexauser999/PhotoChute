@@ -1,32 +1,15 @@
 import Photos
 import SwiftUI
 
-/// Browsing: every photo in one grid, or by category and album. Months are on Review.
-struct LibraryView: View {
-    private enum Mode: String, CaseIterable { case all = "All", albums = "Albums" }
-
+/// Every photo in one grid. Months are on Review.
+struct PhotosView: View {
     let model: GalleryModel
-    @ObservedObject var feed: LibraryFeed
-    @State private var mode = Mode.all
 
     var body: some View {
         NavigationStack {
-            Group {
-                if mode == .all { ScopeGrid(model: model, feed: model.feed, scope: .all) } else { AlbumsList(model: model, feed: feed) }
-            }
-            .navigationTitle("Library")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .principal) {
-                    Picker("View", selection: $mode) {
-                        ForEach(Mode.allCases, id: \.self) { Text($0.rawValue) }
-                    }
-                    .pickerStyle(.segmented)
-                    .frame(width: 180)
-                }
-                ToolbarItem(placement: .navigationBarTrailing) { ChuteButton(model: model) }
-            }
-            .navigationDestination(for: Scope.self) { ScopeView(model: model, scope: $0) }
+            ScopeGrid(model: model, feed: model.feed, scope: .all)
+                .navigationTitle("Photos")
+                .navigationBarTitleDisplayMode(.inline)
         }
     }
 }
@@ -107,9 +90,7 @@ struct ScopeGrid: View {
                 Button(isSelecting ? "Done" : "Select") { endOrStart() }
                     .accessibilityIdentifier("select")
             }
-            if scope != .all || onPick != nil {
-                ToolbarItem(placement: .navigationBarTrailing) { ChuteButton(model: model) }
-            }
+            ToolbarItem(placement: .navigationBarTrailing) { StatusButtons(model: model) }
         }
     }
 
@@ -139,11 +120,11 @@ struct ScopeGrid: View {
                 }
                 .accessibilityLabel("Favourite")
                 Button { model.setQueued(true, for: chosen); endOrStart() } label: {
-                    Label("Chute", systemImage: "tray.and.arrow.down.fill")
+                    Label("Trash", systemImage: "trash.fill")
                         .font(.headline).lineLimit(1).fixedSize()
-                        .foregroundColor(.black).padding(.horizontal, 16).frame(minHeight: 44)
+                        .foregroundColor(.white).padding(.horizontal, 16).frame(minHeight: 44)
                 }
-                .buttonStyle(TileButtonStyle(fill: .queued, radius: 22))
+                .buttonStyle(TileButtonStyle(fill: .deletion, radius: 22))
                 .accessibilityIdentifier("chuteSelected")
             }
             .disabled(chosen.isEmpty)
@@ -207,6 +188,7 @@ struct JumpSheet: View {
             }
         }
         .preferredColorScheme(.dark)
+        .appFont()
         // This one is on screen, even when the deck covers the tabs.
         .onAppear { model.feed.isPaused = false }
         .onDisappear { model.feed.isPaused = model.deck != nil }

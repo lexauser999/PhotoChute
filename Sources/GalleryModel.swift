@@ -26,13 +26,24 @@ final class GalleryModel: NSObject, ObservableObject {
         let total: Int
         let cover: PHAsset?
         let newest: PHAsset?
+        let newestDate: Date?
         /// How many items lie before the place reached. Zero if the month wasn't started.
         let reached: Int
         var id: Month { month }
     }
 
+    struct DeckExit {
+        let token = UUID()
+        let scope: Scope
+        let id: String
+    }
+
     /// For screens that can be behind the deck.
     let feed = LibraryFeed()
+    /// Videos being made smaller, which goes on while everything else is used.
+    let shrinks = ShrinkQueue()
+    /// Where the deck was closed, so that the grid behind it can show that place.
+    private(set) var lastExit: DeckExit?
     @Published private(set) var phase = Phase.loading
     @Published private(set) var isLimited = false
     /// Changes whenever the library does, so that screens know when to read it again.
@@ -68,6 +79,11 @@ final class GalleryModel: NSObject, ObservableObject {
     private var saveTask: Task<Void, Never>?
     private var albumTask: Task<Void, Never>?
 
+    override init() {
+        super.init()
+        shrinks.model = self
+    }
+
     // MARK: Reading
 
     var items: [Item] { contents.items }
@@ -88,7 +104,8 @@ final class GalleryModel: NSObject, ObservableObject {
     var months: [MonthSummary] {
         contents.months.keys.sorted(by: >).map { month in
             let summary = contents.months[month]
-            return MonthSummary(month: month, total: summary?.count ?? 0, cover: summary?.cover, newest: summary?.newest, reached: reached(in: month))
+            return MonthSummary(month: month, total: summary?.count ?? 0, cover: summary?.cover, newest: summary?.newest,
+                newestDate: summary?.dates.first, reached: reached(in: month))
         }
     }
 
@@ -108,7 +125,7 @@ final class GalleryModel: NSObject, ObservableObject {
             return items.filter { $0.info.kind == .video }.sorted { $0.info.duration > $1.info.duration }
         case .largest:
             return items.filter { sizes[$0.id] != nil }.sorted { sizes[$0.id]! > sizes[$1.id]! }
-        case .quickSeries, .oldScreenshots, .shortVideos: return (contents.targets[scope] ?? []).compactMap { item($0) }
+        case .recent, .quickSeries, .oldScreenshots, .shortVideos: return (contents.targets[scope] ?? []).compactMap { item($0) }
         case .largeVideos:
             return items(in: .largest).filter { $0.info.kind == .video && sizes[$0.id]! >= Target.largeVideo }
         case .year(let year): return items.filter { $0.info.month.year == year }
@@ -162,17 +179,18 @@ final class GalleryModel: NSObject, ObservableObject {
 
     // MARK: Reviewing
 
-    /// Starts at the beginning of the scope, or at one item.
-    func review(_ scope: Scope, isReversed: Bool = false, from first: String? = nil) {
+    /// Starts at the beginning of the scope, or at one item. `ids` is for lists that are already on screen.
+    func review(_ scope: Scope, ids: [String]? = nil, isReversed: Bool = false, from first: String? = nil) {
         deck = Deck(
-            scope: scope, ids: items(in: scope).map(\.id), isReversed: isReversed, from: first, isQueued: state.isQueued)
+            scope: scope, ids: ids ?? items(in: scope).map(\.id), isReversed: isReversed, from: first,
+            isQueued: state.isQueued)
         feed.isPaused = true
     }
 
     /// The first item after the place reached in this month, if it was started, not finished,
     /// and that is further than where the deck is now.
     var resumePoint: (id: String, number: Int)? {
-        guard let deck, !deck.isReversed, case .month(let month) = deck.scope,
+        guard let deck, !deck.isReversed, !deck.startsAtChoice, case .month(let month) = deck.scope,
               let place = state.places[month.key] else { return nil }
         let index = deck.ids[deck.position...].firstIndex { id in
             (item(id)?.info.date ?? .distantPast) > place && !state.isQueued(id)
@@ -186,11 +204,16 @@ final class GalleryModel: NSObject, ObservableObject {
             state.setPlace(nil, in: month)
             save()
         }
-        review(deck.scope, isReversed: deck.isReversed)
+        restart(deck, isReversed: deck.isReversed)
     }
 
     func reverseDeck() {
-        if let deck { review(deck.scope, isReversed: !deck.isReversed) }
+        if let deck { restart(deck, isReversed: !deck.isReversed) }
+    }
+
+    /// The same items again, also in a random mix.
+    private func restart(_ deck: Deck, isReversed: Bool) {
+        review(deck.scope, ids: deck.isReversed ? deck.ids.reversed() : deck.ids, isReversed: isReversed)
     }
 
     func jump(to id: String) { deck?.jump(to: id) }
@@ -201,6 +224,7 @@ final class GalleryModel: NSObject, ObservableObject {
     }
 
     func closeDeck() {
+        if let deck, let id = deck.current ?? deck.previous { lastExit = DeckExit(scope: deck.scope, id: id) }
         deck = nil
         feed.isPaused = false
     }
@@ -265,6 +289,11 @@ final class GalleryModel: NSObject, ObservableObject {
         }
     }
 
+    /// After a smaller copy was saved. Whoever is looking at the original stays there.
+    func queueOriginal(_ id: String) {
+        if let item = item(id), item.asset.canPerform(.delete) { setQueued(true, item) }
+    }
+
     private func canDelete(_ item: Item) -> Bool {
         if item.asset.canPerform(.delete) { return true }
         Presenter.alert("iOS doesn't allow this item to be deleted.")
@@ -301,9 +330,14 @@ final class GalleryModel: NSObject, ObservableObject {
     func emptyChute() async {
         guard !isEmptying, !chute.isEmpty else { return }
         // One item that can't be deleted would make the whole batch fail.
-        let batch = chute.filter { $0.asset.canPerform(.delete) }
-        let blocked = chute.count - batch.count
-        guard !batch.isEmpty else { return Presenter.alert("iOS doesn't allow these items to be deleted.") }
+        let busy = chute.filter { shrinks.isBusy($0.id) }.count
+        let batch = chute.filter { $0.asset.canPerform(.delete) && !shrinks.isBusy($0.id) }
+        let blocked = chute.count - batch.count - busy
+        guard !batch.isEmpty else {
+            return Presenter.alert(busy > 0
+                ? "This is still being made smaller. Try again when that is finished."
+                : "iOS doesn't allow these items to be deleted.")
+        }
 
         isEmptying = true
         submitted = Set(batch.map(\.id))
@@ -339,8 +373,10 @@ final class GalleryModel: NSObject, ObservableObject {
         lastDeleted = ids.count
         Haptics.success()
         await load(await PhotoLibrary.fetch())
-        if blocked > 0 {
-            Presenter.alert("\(itemCount(blocked)) left in the chute because iOS doesn't allow deleting them.")
+        if busy > 0 {
+            Presenter.alert("\(itemCount(busy)) left in the trash, still being made smaller.")
+        } else if blocked > 0 {
+            Presenter.alert("\(itemCount(blocked)) left in the trash because iOS doesn't allow deleting them.")
         }
     }
 

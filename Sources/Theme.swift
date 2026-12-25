@@ -1,19 +1,61 @@
 import SwiftUI
 
-/// Orange means queued, which can be undone. Red is only for the final deletion.
+/// Red is the trash. A solid dark red button is the only thing that deletes.
 extension Color {
-    static let canvas = Color(white: 0.05)
-    static let surface = Color(red: 0.11, green: 0.11, blue: 0.118)
+    static let canvas = Color(white: 0.075)
+    static let surface = Color(white: 0.135)
     static let subdued = Color(white: 0.65)
-    static let queued = Color(red: 1, green: 0.573, blue: 0.188)
+    static let queued = Color(red: 1, green: 0.36, blue: 0.36)
     static let kept = Color(red: 0.188, green: 0.82, blue: 0.345)
     static let deletion = Color(red: 0.784, green: 0.118, blue: 0.137)
+
+    // Soft tiles on the home screen, with dark text on them.
+    static let ink = Color(white: 0.1)
+    static let peach = Color(red: 0.97, green: 0.79, blue: 0.70)
+    static let butter = Color(red: 0.98, green: 0.90, blue: 0.62)
+    static let mint = Color(red: 0.74, green: 0.89, blue: 0.79)
+    static let sky = Color(red: 0.74, green: 0.83, blue: 0.97)
+    static let lilac = Color(red: 0.85, green: 0.79, blue: 0.96)
+    static let rose = Color(red: 0.97, green: 0.78, blue: 0.84)
+    static let sand = Color(red: 0.90, green: 0.87, blue: 0.81)
+}
+
+extension View {
+    /// Rounded letters everywhere. Presented screens don't always take this over, so they ask again.
+    @ViewBuilder func appFont() -> some View {
+        if #available(iOS 16.1, *) { fontDesign(.rounded) } else { self }
+    }
+
+    /// The top of a tab: a large title that stays in place, with the trash beside it.
+    func page(_ title: String, model: GalleryModel) -> some View {
+        safeAreaInset(edge: .top, spacing: 0) {
+            HStack {
+                Text(title).font(.largeTitle.bold()).lineLimit(1).minimumScaleFactor(0.7)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer()
+                StatusButtons(model: model)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 6)
+            .background(Color.canvas.ignoresSafeArea())
+        }
+        .background(Color.canvas.ignoresSafeArea())
+        // Still names the back button of the screens after this one.
+        .navigationTitle(title)
+        .toolbar(.hidden, for: .navigationBar)
+    }
+}
+
+extension UIFont {
+    static func rounded(_ size: CGFloat, _ weight: UIFont.Weight) -> UIFont {
+        let font = UIFont.systemFont(ofSize: size, weight: weight)
+        return font.fontDescriptor.withDesign(.rounded).map { UIFont(descriptor: $0, size: size) } ?? font
+    }
 }
 
 extension UIColor {
     static let canvas = UIColor(Color.canvas)
     static let queued = UIColor(Color.queued)
-    static let kept = UIColor(Color.kept)
 }
 
 /// A raised tile that dips when pressed.
@@ -114,9 +156,9 @@ extension Month {
         return date.formatted(.dateTime.month(.wide).year())
     }
 
-    var name: String {
+    var shortName: String {
         guard self != .undated else { return "No date" }
-        return date.formatted(.dateTime.month(.wide))
+        return date.formatted(.dateTime.month(.abbreviated))
     }
 
     func dayText(_ day: Int) -> String {
@@ -165,6 +207,7 @@ extension Scope {
     var title: String {
         switch self {
         case .all: return "All items"
+        case .recent: return "Recents"
         case .random: return "Random"
         case .longestVideos: return "Longest videos"
         case .largest: return "Largest files"
@@ -220,11 +263,11 @@ struct Pill: View {
     var body: some View {
         Text(text)
             .font(.caption.weight(.semibold).monospacedDigit())
-            .foregroundColor(isQueued ? .canvas : .white)
+            .foregroundColor(.white)
             .lineLimit(1)
             .padding(.horizontal, 8)
             .frame(minHeight: 22)
-            .background(isQueued ? Color.queued : .white.opacity(0.14), in: Capsule())
+            .background(isQueued ? Color.deletion : .white.opacity(0.14), in: Capsule())
             .fixedSize()
     }
 }
@@ -232,12 +275,11 @@ struct Pill: View {
 /// The size of one file. Empty until it is known, and it stays empty if iOS doesn't tell.
 struct FileSizeText: View {
     let item: Item
-    var before = ""
     var isPill = false
     @State private var known: (id: String, bytes: Int64)?
 
     var body: some View {
-        let text = known.flatMap { $0.id == item.id ? before + sizeText($0.bytes) : nil }
+        let text = known.flatMap { $0.id == item.id ? sizeText($0.bytes) : nil }
         ZStack {
             if let text { if isPill { Pill(text: text) } else { Text(text) } } else { Color.clear.frame(width: 1, height: 1) }
         }
@@ -257,7 +299,7 @@ struct FactPills: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            if model.isQueued(item.id) { Pill(text: "In chute", isQueued: true) }
+            if model.isQueued(item.id) { Pill(text: "In trash", isQueued: true) }
             FileSizeText(item: item, isPill: true)
             if item.info.isBurst {
                 Pill(text: frames.flatMap { $0.id == item.id ? "Burst · \($0.count.formatted())" : nil } ?? "Burst")
