@@ -125,6 +125,8 @@ final class GridController: UICollectionViewController, UICollectionViewDataSour
             sections = [Section(month: nil, range: 0..<new.count)]
         }
         layout.headerReferenceSize = CGSize(width: 0, height: hasMonths ? 48 : 0)
+        // The handle takes its place there.
+        collectionView.showsVerticalScrollIndicator = !hasMonths
         collectionView.reloadData()
         select(chosen)
     }

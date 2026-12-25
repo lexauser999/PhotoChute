@@ -91,7 +91,7 @@ struct ReviewView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Image(systemName: icon).font(.title3)
                     Spacer()
-                    Text(scope.title).font(.subheadline.weight(.semibold)).lineLimit(2)
+                    Text(scope.title).font(.subheadline.weight(.semibold)).lineLimit(3)
                     Text(itemCount(summary?.count ?? count ?? model.items.count))
                         .font(.caption.monospacedDigit()).opacity(0.8)
                 }
