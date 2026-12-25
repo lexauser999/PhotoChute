@@ -10,12 +10,14 @@ struct AlbumsView: View {
     var body: some View {
         let smart = model.albums.filter(\.isSmart)
         let own = model.albums.filter { !$0.isSmart }
+        // Favourites always shows, so that it can be found. Other empty categories are left out.
+        let main = featured.filter { $0 == .favourites || model.summary(of: $0) != nil }
         let types = others.filter { model.summary(of: $0) != nil }
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     LazyVGrid(columns: columns, spacing: 12) {
-                        ForEach(featured) { category in
+                        ForEach(main) { category in
                             let summary = model.summary(of: category)
                             NavigationLink(value: Scope.category(category)) {
                                 CoverCard(asset: summary?.cover, title: category.title, count: summary?.count ?? 0)

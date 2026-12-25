@@ -119,6 +119,9 @@ struct ScopeGrid: View {
                 Button(isSelecting ? "Done" : "Select") { endOrStart() }
                     .accessibilityIdentifier("select")
             }
+            if scope != .all {
+                ToolbarItem(placement: .navigationBarTrailing) { ChuteButton(model: model) }
+            }
         }
     }
 

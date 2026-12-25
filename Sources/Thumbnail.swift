@@ -57,8 +57,8 @@ struct ThumbnailView: View {
             }
             .clipped()
             .contentShape(Rectangle())
-            .onAppear { if let asset { loader.load(asset, pixels: pixels) } }
-            .onChange(of: asset?.localIdentifier) { _ in if let asset { loader.load(asset, pixels: pixels) } }
+            // Runs again whenever another photo takes this place.
+            .task(id: asset?.localIdentifier) { if let asset { loader.load(asset, pixels: pixels) } }
             .onDisappear { loader.clear() }
             .accessibilityHidden(true)
     }

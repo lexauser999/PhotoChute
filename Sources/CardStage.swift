@@ -97,10 +97,18 @@ final class CardView: UIView {
 
     /// Blurred once from a tiny image. A live blur would have to be redrawn on every frame.
     private static func blur(_ image: UIImage) -> UIImage? {
-        guard let source = CIImage(image: image) else { return nil }
+        // Redrawn first, because video frames can arrive in formats Core Image doesn't take directly.
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let size = CGSize(width: 60, height: 60 * image.size.height / max(1, image.size.width))
+        let plain = UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            image.draw(in: CGRect(origin: .zero, size: size))
+        }
+        guard let bitmap = plain.cgImage else { return nil }
+        let source = CIImage(cgImage: bitmap)
         let filter = CIFilter.gaussianBlur()
         filter.inputImage = source.clampedToExtent()
-        filter.radius = 7
+        filter.radius = 5
         guard let output = filter.outputImage?.cropped(to: source.extent),
               let result = blurContext.createCGImage(output, from: source.extent) else { return nil }
         return UIImage(cgImage: result)

@@ -239,7 +239,12 @@ final class PhotoChuteUITests: XCTestCase {
     private func openDeck(_ pick: String) {
         let button = app.buttons[pick]
         XCTAssertTrue(app.buttons["pick-Random"].waitForExistence(timeout: 30), app.debugDescription)
-        for _ in 0..<4 where !(button.exists && button.isHittable) { app.buttons["pick-Random"].swipeLeft() }
+        let row = app.buttons["pick-Random"].frame.midY / app.frame.height
+        // Asking whether something off screen can be tapped is an error, so its position is compared.
+        for _ in 0..<4 where !button.exists || button.frame.midX > app.frame.maxX - 30 {
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: row))
+            start.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: row)))
+        }
         button.tap()
         XCTAssertTrue(photo.waitForExistence(timeout: 10), app.debugDescription)
     }

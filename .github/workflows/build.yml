@@ -98,7 +98,10 @@ jobs:
       - name: UI test
         run: |
           xcrun simctl bootstatus "$UDID"
-          xcrun simctl addmedia "$UDID" UITests/Media/*
+          xcrun simctl addmedia "$UDID" UITests/Media/photo-* UITests/Media/video-*
+          # A matching photo and video, given together, become one Live Photo.
+          xcrun simctl addmedia "$UDID" UITests/Media/IMG_0100.JPG UITests/Media/IMG_0100.MOV
+          xcrun simctl help addmedia
           ONLY=()
           for t in ${{ matrix.tests }}; do ONLY+=("-only-testing:PhotoChuteUITests/PhotoChuteUITests/$t"); done
           xcodebuild test "${ONLY[@]}" \
