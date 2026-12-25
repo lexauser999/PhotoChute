@@ -1,5 +1,20 @@
+import Combine
 import Photos
 import SwiftUI
+
+/// Tells the tabs about changes, but not while the deck covers them. Redrawing three hidden
+/// screens on every swipe takes time exactly when a card should start to fly.
+@MainActor
+final class LibraryFeed: ObservableObject {
+    var isPaused = false { didSet { if oldValue, !isPaused { objectWillChange.send() } } }
+    private var link: AnyCancellable?
+
+    func follow(_ model: GalleryModel) {
+        link = model.objectWillChange.sink { [weak self] _ in
+            if let self, !self.isPaused { self.objectWillChange.send() }
+        }
+    }
+}
 
 /// The library, every decision, and the deck being reviewed. All screens read from here.
 @MainActor
@@ -10,11 +25,14 @@ final class GalleryModel: NSObject, ObservableObject {
         let month: Month
         let total: Int
         let cover: PHAsset?
+        let newest: PHAsset?
         /// How many items lie before the place reached. Zero if the month wasn't started.
         let reached: Int
         var id: Month { month }
     }
 
+    /// For screens that can be behind the deck.
+    let feed = LibraryFeed()
     @Published private(set) var phase = Phase.loading
     @Published private(set) var isLimited = false
     /// Changes whenever the library does, so that screens know when to read it again.
@@ -70,7 +88,7 @@ final class GalleryModel: NSObject, ObservableObject {
     var months: [MonthSummary] {
         contents.months.keys.sorted(by: >).map { month in
             let summary = contents.months[month]
-            return MonthSummary(month: month, total: summary?.count ?? 0, cover: summary?.cover, reached: reached(in: month))
+            return MonthSummary(month: month, total: summary?.count ?? 0, cover: summary?.cover, newest: summary?.newest, reached: reached(in: month))
         }
     }
 
@@ -128,6 +146,7 @@ final class GalleryModel: NSObject, ObservableObject {
             return
         }
         hasStarted = true
+        feed.follow(self)
         phase = .loading
         isLimited = status == .limited
         let loaded = store.load()
@@ -147,6 +166,7 @@ final class GalleryModel: NSObject, ObservableObject {
     func review(_ scope: Scope, isReversed: Bool = false, from first: String? = nil) {
         deck = Deck(
             scope: scope, ids: items(in: scope).map(\.id), isReversed: isReversed, from: first, isQueued: state.isQueued)
+        feed.isPaused = true
     }
 
     /// The first item after the place reached in this month, if it was started, not finished,
@@ -180,7 +200,10 @@ final class GalleryModel: NSObject, ObservableObject {
         (deck?.upcoming(5, isQueued: state.isQueued) ?? []).compactMap { item($0) }
     }
 
-    func closeDeck() { deck = nil }
+    func closeDeck() {
+        deck = nil
+        feed.isPaused = false
+    }
 
     /// Decides the item on screen. Returns false if iOS wouldn't allow deleting it.
     func swipe(_ decision: Decision, _ item: Item) -> Bool {
@@ -196,11 +219,18 @@ final class GalleryModel: NSObject, ObservableObject {
         let wasQueued = state.isQueued(item.id)
         var place: Date?
         setQueued(isQueued, item)
-        // Only a month read from its first day has a place that means "everything before this".
-        if case .month(let month) = deck.scope, !deck.isReversed {
+        if case .month(let month) = deck.scope {
             place = state.places[month.key]
             let reached = place ?? .distantPast
-            if let date = item.info.date, deck.followsOn(isDone: { id in
+            if deck.isReversed {
+                // Newest first, "everything before this" is only true once all of it is done.
+                let decided = Set(deck.actions.map(\.id)).union([item.id])
+                if deck.ids.last == item.id, let newest = self.item(deck.ids.first)?.info.date,
+                   deck.followsOn(isDone: { decided.contains($0) || state.isQueued($0) }) {
+                    state.reach(newest, in: month)
+                    save()
+                }
+            } else if let date = item.info.date, deck.followsOn(isDone: { id in
                 state.isQueued(id) || (self.item(id)?.info.date).map { $0 <= reached } ?? true
             }) {
                 state.reach(date, in: month)
@@ -220,7 +250,7 @@ final class GalleryModel: NSObject, ObservableObject {
     func undo() -> Item? {
         guard let last = deck?.actions.last, !submitted.contains(last.id), let action = deck?.undo() else { return nil }
         if let item = item(action.id) { setQueued(action.wasQueued, item) }
-        if let deck, case .month(let month) = deck.scope, !deck.isReversed {
+        if let deck, case .month(let month) = deck.scope {
             state.setPlace(action.place, in: month)
             save()
         }

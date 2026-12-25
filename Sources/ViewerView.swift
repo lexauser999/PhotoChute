@@ -63,6 +63,7 @@ struct ViewerView: View {
     let onClose: (String) -> Void
     @State private var showsInfo = false
     @State private var showsMonth = false
+    @State private var showsShrink = false
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
@@ -85,6 +86,10 @@ struct ViewerView: View {
         .sheet(isPresented: $showsInfo) {
             if let item = model.item(state.id) { InfoView(item: item) }
         }
+        .sheet(isPresented: $showsShrink) {
+            if let item = model.item(state.id) { ShrinkView(item: item, model: model) }
+        }
+        .onChange(of: showsShrink) { state.media.pause($0, for: .covered) }
         .sheet(isPresented: $showsMonth) {
             if let item = model.item(state.id) {
                 let scope = Scope.month(item.info.month)
@@ -162,6 +167,12 @@ struct ViewerView: View {
                     .accessibilityLabel("Info")
                     .accessibilityIdentifier("info")
                 Spacer()
+                if item.info.kind == .video {
+                    Button { showsShrink = true } label: { icon("arrow.down.right.and.arrow.up.left") }
+                        .accessibilityLabel("Make smaller")
+                        .accessibilityIdentifier("shrink")
+                    Spacer()
+                }
                 Button {
                     Haptics.tick()
                     model.setQueued(!isQueued, for: [item])

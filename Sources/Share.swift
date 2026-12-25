@@ -3,7 +3,7 @@ import SwiftUI
 
 /// Copies originals to a temporary folder, because other apps can't read the photo library.
 enum ShareExport {
-    private static let folder = FileManager.default.temporaryDirectory
+    static let folder = FileManager.default.temporaryDirectory
         .appendingPathComponent("Share", isDirectory: true)
 
     /// Clears anything a crash left behind.

@@ -2,7 +2,8 @@ import SwiftUI
 
 /// Categories and albums, inside Library.
 struct AlbumsList: View {
-    @ObservedObject var model: GalleryModel
+    let model: GalleryModel
+    @ObservedObject var feed: LibraryFeed
 
     private let columns = [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
     private let featured: [Category] = [.favourites, .videos, .screenshots, .livePhotos]

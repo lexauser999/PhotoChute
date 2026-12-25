@@ -23,7 +23,6 @@ struct GridView: UIViewControllerRepresentable {
         grid.onPick = onPick
         grid.bottomSpace = bottomSpace
         grid.onSelect = { selected = $0 }
-        grid.onStartSelecting = { isSelecting = true }
         grid.show(items, hasMonths: hasMonths)
         grid.setSelecting(isSelecting)
     }
@@ -34,8 +33,10 @@ final class GridController: UICollectionViewController, UICollectionViewDataSour
     var focus: String?
     var onPick: ((Item) -> Void)?
     private var hasFocused = false
+    private let pinch = UIPinchGestureRecognizer()
+    /// Two fingers always mean zooming, also before the pinch has moved far enough to count.
+    private var isPinching: Bool { pinch.numberOfTouches > 1 }
     var onSelect: (Set<String>) -> Void = { _ in }
-    var onStartSelecting: () -> Void = {}
     var bottomSpace: CGFloat = 0 {
         didSet { if bottomSpace != oldValue { collectionView.contentInset.bottom = bottomSpace } }
     }
@@ -81,7 +82,8 @@ final class GridController: UICollectionViewController, UICollectionViewDataSour
         scrubber.addGestureRecognizer(scrub)
         collectionView.panGestureRecognizer.require(toFail: scrub)
         collectionView.addSubview(scrubber)
-        collectionView.addGestureRecognizer(UIPinchGestureRecognizer(target: self, action: #selector(pinched)))
+        pinch.addTarget(self, action: #selector(pinched))
+        collectionView.addGestureRecognizer(pinch)
     }
 
     override func viewDidLayoutSubviews() {
@@ -262,7 +264,7 @@ final class GridController: UICollectionViewController, UICollectionViewDataSour
 
     // MARK: Density
 
-    @objc private func pinched(_ pinch: UIPinchGestureRecognizer) {
+    @objc private func pinched() {
         guard pinch.state == .changed, let index = Self.steps.firstIndex(of: columns) else { return }
         let next = pinch.scale > 1.3 ? index - 1 : pinch.scale < 0.75 ? index + 1 : index
         guard next != index, Self.steps.indices.contains(next) else { return }
@@ -299,16 +301,14 @@ final class GridController: UICollectionViewController, UICollectionViewDataSour
 
     override func collectionView(
         _ view: UICollectionView, shouldBeginMultipleSelectionInteractionAt path: IndexPath
-    ) -> Bool { true }
-
-    override func collectionView(
-        _ view: UICollectionView, didBeginMultipleSelectionInteractionAt path: IndexPath
-    ) {
-        if !isEditing {
-            setSelecting(true)
-            onStartSelecting()
-        }
+    ) -> Bool {
+        // Outside of selecting, iOS would start it with a two-finger drag, which is how a pinch begins.
+        isEditing && !isPinching
     }
+
+    override func collectionView(_ view: UICollectionView, shouldSelectItemAt path: IndexPath) -> Bool { !isPinching }
+
+    override func collectionView(_ view: UICollectionView, shouldDeselectItemAt path: IndexPath) -> Bool { !isPinching }
 
     /// Kept up to date by every tap, because reloading the grid clears its own selection.
     private var selectedIDs: Set<String> = []
@@ -352,13 +352,13 @@ final class GridController: UICollectionViewController, UICollectionViewDataSour
     override func collectionView(
         _ view: UICollectionView, contextMenuConfigurationForItemsAt paths: [IndexPath], point: CGPoint
     ) -> UIContextMenuConfiguration? {
-        guard !isEditing, onPick == nil, let path = paths.first, let item = item(at: path) else { return nil }
+        guard !isEditing, !isPinching, onPick == nil, let path = paths.first, let item = item(at: path) else { return nil }
         let isFavourite = model.isFavourite(item)
         let isQueued = model.isQueued(item.id)
         let model = self.model
         let scope = self.scope
         return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
-            UIMenu(children: [
+            var actions = [
                 UIAction(title: "Review from Here", image: UIImage(systemName: "rectangle.stack")) { _ in
                     // From the whole library, a month is a part that can be finished.
                     model.review(scope == .all ? .month(item.info.month) : scope, from: item.id)
@@ -374,7 +374,13 @@ final class GridController: UICollectionViewController, UICollectionViewDataSour
                     title: isQueued ? "Take out of Chute" : "Send to Chute",
                     image: UIImage(systemName: isQueued ? "tray.and.arrow.up" : "tray.and.arrow.down")
                 ) { _ in model.setQueued(!isQueued, for: [item]) },
-            ])
+            ]
+            if item.info.kind == .video {
+                actions.insert(UIAction(
+                    title: "Make Smaller", image: UIImage(systemName: "arrow.down.right.and.arrow.up.left")
+                ) { _ in ShrinkView.open(item, model: model) }, at: 2)
+            }
+            return UIMenu(children: actions)
         }
     }
 }

@@ -7,7 +7,7 @@ enum SwipeRule {
     static let keepDistance: CGFloat = 90
     static let chuteDistance: CGFloat = 95
     /// A flick must have moved the card at least this far, so a twitch never counts.
-    static let minimumTravel: CGFloat = 30
+    static let minimumTravel: CGFloat = 20
     /// How clearly one direction must win. Between the two, a diagonal drag means nothing,
     /// because an upward thumb swipe naturally bends to the side.
     static let dominance: CGFloat = 1.15

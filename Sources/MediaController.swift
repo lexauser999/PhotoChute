@@ -45,21 +45,31 @@ final class MediaController: ObservableObject {
         liveView.isMuted = true
     }
 
-    /// Waits a moment before loading, so that fast swiping doesn't start dozens of clips.
+    /// Waits until the last card is gone before touching players or loading. That keeps the picture on a
+    /// video that flies away, and fast swiping doesn't start dozens of clips.
     func show(_ item: Item?, in host: UIView?) {
-        stop()
-        guard let item, let host, item.info.kind != .photo else { return }
-        self.item = item
-        self.host = host
+        reset()
         let current = token
+        if let item, host != nil, item.info.kind != .photo {
+            self.item = item
+            self.host = host
+        }
         Task {
-            try? await Task.sleep(nanoseconds: 250_000_000)
+            try? await Task.sleep(nanoseconds: 350_000_000)
             guard token == current else { return }
+            detach()
+            guard let item = self.item else { return }
             if item.info.kind == .video { loadVideo(item, allowDownload: false) } else { loadLive(item) }
         }
     }
 
     func stop() {
+        reset()
+        detach()
+    }
+
+    /// Forgets the item. Its last frame stays where it is.
+    private func reset() {
         token = UUID()
         if let request { PHImageManager.default().cancelImageRequest(request) }
         request = nil
@@ -69,11 +79,6 @@ final class MediaController: ObservableObject {
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         endObserver = nil
         readyObserver = nil
-        player.replaceCurrentItem(with: nil)
-        videoView.removeFromSuperview()
-        liveView.stopPlayback()
-        liveView.livePhoto = nil
-        liveView.removeFromSuperview()
         pendingSeek = nil
         isScrubbing = false
         guard item != nil else { return }
@@ -82,6 +87,15 @@ final class MediaController: ObservableObject {
         time = 0
         isPlaying = false
         phase = .idle
+    }
+
+    private func detach() {
+        if player.currentItem != nil { player.replaceCurrentItem(with: nil) }
+        videoView.removeFromSuperview()
+        guard liveView.livePhoto != nil else { return }
+        liveView.stopPlayback()
+        liveView.livePhoto = nil
+        liveView.removeFromSuperview()
     }
 
     private func attach(_ view: UIView) {

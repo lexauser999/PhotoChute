@@ -77,7 +77,7 @@ jobs:
           - group: deck
             tests: test1Swiping test2MonthAndJumping
           - group: library
-            tests: test3LibraryAndViewer test6Insights
+            tests: test3LibraryAndViewer test6Insights test7MakingAVideoSmaller
           - group: media
             tests: test4AlbumsAndMedia test5LivePhoto test9EmptyingTheChute
     steps:

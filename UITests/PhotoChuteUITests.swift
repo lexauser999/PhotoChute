@@ -30,6 +30,9 @@ final class PhotoChuteUITests: XCTestCase {
         XCTAssertTrue(sizeIsShown, "The file size shows next to the time")
         snapshot("2-deck")
 
+        // The first is a Live Photo and the next one isn't. The card must not change size in between.
+        let frame = photo.frame
+
         // Nothing to go back to, and down means nothing.
         photo.swipeRight()
         photo.swipeDown()
@@ -38,6 +41,7 @@ final class PhotoChuteUITests: XCTestCase {
         let first = photo.label
         photo.swipeLeft()
         expect(2, chute: 0)
+        XCTAssertEqual(photo.frame, frame)
         photo.swipeRight()
         expect(1, chute: 0)
         XCTAssertEqual(photo.label, first, "Swiping right brings back the same photo")
@@ -88,11 +92,27 @@ final class PhotoChuteUITests: XCTestCase {
     }
 
     func test2MonthAndJumping() {
+        // Latest starts with the newest photo. Doing all of it finishes the month.
         app.buttons["latestMonth"].tap()
         XCTAssertTrue(photo.waitForExistence(timeout: 10), app.debugDescription)
-        let first = photo.label
+        snapshot("3-latest")
+        let newest = photo.label
         let total = place.total
         XCTAssertGreaterThanOrEqual(total, 3)
+        for _ in 0..<total { app.buttons["keep"].tap(); usleep(500_000) }
+        app.buttons["closeDeck"].tap()
+        XCTAssertTrue(monthRow.label.contains("Finished"), monthRow.label)
+
+        // The same month in the list starts with its first day.
+        monthRow.tap()
+        XCTAssertTrue(photo.waitForExistence(timeout: 10), app.debugDescription)
+        let first = photo.label
+        XCTAssertNotEqual(first, newest)
+        app.buttons["deckTitle"].tap()
+        XCTAssertTrue(app.buttons["deckOptions"].waitForExistence(timeout: 10))
+        app.buttons["deckOptions"].tap()
+        app.buttons["Start Over"].tap()
+        expect(1, chute: 0)
         app.buttons["keep"].tap()
         expect(2, chute: 0)
 
@@ -106,6 +126,7 @@ final class PhotoChuteUITests: XCTestCase {
         cells.element(boundBy: total - 1).tap()
         expect(total, chute: 0)
         XCTAssertEqual(photo.label, target)
+        XCTAssertEqual(target, newest)
         app.buttons["queue"].tap()
         XCTAssertTrue(app.staticTexts["1 item in the chute"].waitForExistence(timeout: 10))
         snapshot("3-month-end")
@@ -114,8 +135,7 @@ final class PhotoChuteUITests: XCTestCase {
 
         // Reviewing a month again starts at its first item.
         app.buttons["closeDeck"].tap()
-        XCTAssertTrue(app.buttons["latestMonth"].waitForExistence(timeout: 10))
-        app.buttons["latestMonth"].tap()
+        monthRow.tap()
         XCTAssertTrue(photo.waitForExistence(timeout: 10))
         expect(1, chute: 0)
         XCTAssertEqual(photo.label, first)
@@ -137,7 +157,7 @@ final class PhotoChuteUITests: XCTestCase {
         // A month reviewed to the end is marked on the overview.
         for _ in 0..<total { app.buttons["keep"].tap(); usleep(500_000) }
         app.buttons["closeDeck"].tap()
-        XCTAssertTrue(app.buttons["latestMonth"].waitForExistence(timeout: 10))
+        XCTAssertTrue(monthRow.label.contains("Finished"), monthRow.label)
         snapshot("3-finished-month")
     }
 
@@ -202,7 +222,16 @@ final class PhotoChuteUITests: XCTestCase {
         snapshot("8-all-top")
         XCTAssertEqual(app.cells["gridItem"].firstMatch.label, top)
         XCTAssertTrue(app.cells["gridItem"].firstMatch.isHittable, "Dragging the handle to the top goes there")
+        // Zooming never selects anything, in or out of selecting.
+        let grid = app.collectionViews.containing(.cell, identifier: "gridItem").firstMatch
+        grid.pinch(withScale: 2, velocity: 2)
+        grid.pinch(withScale: 0.5, velocity: -2)
+        XCTAssertEqual(app.buttons["select"].label, "Select")
+        XCTAssertFalse(app.buttons["closeViewer"].exists)
         app.buttons["select"].tap()
+        grid.pinch(withScale: 0.5, velocity: -2)
+        grid.pinch(withScale: 2, velocity: 2)
+        XCTAssertTrue(app.staticTexts["Tap or slide to select"].exists)
         app.cells.matching(identifier: "gridItem").element(boundBy: 0).tap()
         app.cells.matching(identifier: "gridItem").element(boundBy: 1).tap()
         snapshot("8-selecting")
@@ -287,6 +316,47 @@ final class PhotoChuteUITests: XCTestCase {
         snapshot("13-year")
     }
 
+    func test7MakingAVideoSmaller() {
+        app.tabBars.buttons["Library"].tap()
+        app.segmentedControls.buttons["Albums"].tap()
+        XCTAssertTrue(app.buttons["category-videos"].waitForExistence(timeout: 10), app.debugDescription)
+        app.buttons["category-videos"].tap()
+        // The one large test video is three seconds long.
+        let clips = app.cells.matching(NSPredicate(format: "label BEGINSWITH 'Video, 0:03'"))
+        XCTAssertTrue(clips.firstMatch.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertEqual(clips.count, 1)
+        clips.firstMatch.tap()
+        XCTAssertTrue(app.buttons["shrink"].waitForExistence(timeout: 10))
+        let before = details()
+        XCTAssertTrue(before.contains { $0.uppercased().hasSuffix(".MOV") }, "\(before)")
+
+        app.buttons["shrink"].tap()
+        XCTAssertTrue(app.buttons["shrink-balanced"].waitForExistence(timeout: 30), app.debugDescription)
+        snapshot("16-shrink")
+        app.buttons["shrink-balanced"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["shrinkDone"].firstMatch.waitForExistence(timeout: 120), app.debugDescription)
+        snapshot("16-shrink-done")
+        app.buttons["closeShrink"].tap()
+        XCTAssertEqual(app.buttons["viewerChute"].label, "In chute")
+        app.buttons["closeViewer"].tap()
+
+        // The smaller one is a second video with the same details.
+        let both = expectation(for: NSPredicate(format: "count == 2"), evaluatedWith: clips)
+        wait(for: [both], timeout: 20)
+        for index in 0..<2 {
+            clips.element(boundBy: index).tap()
+            XCTAssertTrue(app.buttons["viewerChute"].waitForExistence(timeout: 10))
+            if app.buttons["viewerChute"].label == "Chute" {
+                XCTAssertEqual(details(), before)
+                snapshot("16-smaller")
+                return
+            }
+            app.buttons["closeViewer"].tap()
+            sleep(1)
+        }
+        XCTFail("The smaller video is missing")
+    }
+
     func test9EmptyingTheChute() {
         openDeck("pick-All items")
         let total = place.total
@@ -333,6 +403,32 @@ final class PhotoChuteUITests: XCTestCase {
     }
 
     // MARK: Helpers
+
+    /// Date, time, name, length and place from the info sheet of the viewer.
+    private func details() -> [String] {
+        app.buttons["info"].tap()
+        XCTAssertTrue(app.navigationBars["Info"].waitForExistence(timeout: 10))
+        sleep(2)
+        snapshot("16-info")
+        let found = ["Date", "Time", "Name", "Length", "Place"].map { name -> String in
+            let row = app.descendants(matching: .any)
+                .matching(NSPredicate(format: "label BEGINSWITH[c] %@", name)).firstMatch
+            return row.exists ? row.label : "No \(name)"
+        }
+        app.navigationBars["Info"].buttons["Close"].tap()
+        sleep(1)
+        XCTAssertFalse(found.contains { $0.hasPrefix("No ") }, "\(found)")
+        return found
+    }
+
+    /// The latest month in the list, below its large card.
+    private var monthRow: XCUIElement {
+        let row = app.buttons["month"].firstMatch
+        XCTAssertTrue(app.buttons["latestMonth"].waitForExistence(timeout: 10))
+        for _ in 0..<5 where !(row.exists && row.frame.maxY < app.frame.height * 0.85) { app.swipeUp(velocity: .slow) }
+        XCTAssertTrue(row.waitForExistence(timeout: 10), app.debugDescription)
+        return row
+    }
 
     /// Matched by name only, because its actions decide which element type iOS reports.
     private var photo: XCUIElement { app.descendants(matching: .any)["photo"].firstMatch }

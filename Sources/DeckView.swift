@@ -24,7 +24,11 @@ struct DeckView: View {
         let current = model.item(deck.current)
         VStack(spacing: 12) {
             header(deck)
-            if let current { details(current) }
+            // Everything around the card keeps its height. If the card changed size with every photo,
+            // it would jump while the next one slides in.
+            if let shown = current ?? model.item(deck.previous) {
+                details(shown).opacity(current == nil ? 0 : 1).accessibilityHidden(current == nil)
+            }
             ZStack {
                 if current == nil, model.deck != nil { finished(deck) }
                 CardStage(
@@ -63,7 +67,18 @@ struct DeckView: View {
                 .padding(.bottom, 16)
             }
             .zIndex(1)
-            if current != nil { MediaBar(media: parts.media).padding(.horizontal, 16) }
+            ZStack {
+                Color.clear
+                if let current {
+                    MediaBar(media: parts.media)
+                    if !deck.hasMoved, current.info.kind == .photo {
+                        Text("Left to keep, up for the chute, right to go back")
+                            .font(.footnote).foregroundColor(.subdued).lineLimit(1).minimumScaleFactor(0.7)
+                    }
+                }
+            }
+            .frame(height: 44)
+            .padding(.horizontal, 16)
             controls(deck, current)
         }
         .foregroundColor(.white)
@@ -155,7 +170,12 @@ struct DeckView: View {
             VStack(alignment: .leading, spacing: 5) {
                 Text(item.moment).font(.headline).lineLimit(1).minimumScaleFactor(0.7)
                     .dynamicTypeSize(...DynamicTypeSize.accessibility1)
-                FactPills(model: model, item: item)
+                ZStack(alignment: .leading) {
+                    // Holds the height while the size is still being read.
+                    Pill(text: " ").hidden()
+                    FactPills(model: model, item: item)
+                }
+                .dynamicTypeSize(...DynamicTypeSize.accessibility1)
             }
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("date")
@@ -172,21 +192,15 @@ struct DeckView: View {
     }
 
     private func controls(_ deck: Deck, _ current: Item?) -> some View {
-        VStack(spacing: 8) {
-            if !deck.hasMoved, current != nil {
-                Text("Left to keep, up for the chute, right to go back")
-                    .font(.footnote).foregroundColor(.subdued)
-            }
-            HStack(spacing: 12) {
-                control("Keep", icon: "checkmark", color: .kept) { parts.stage.view?.decide(.keep) }
-                    .disabled(current == nil)
-                control("Undo", icon: "arrow.uturn.backward", color: .white) { undo() }
-                    // While iOS deletes the chute, nothing in it can come back.
-                    .disabled(deck.actions.isEmpty || model.isEmptying)
-                control("Chute", id: "queue", icon: "tray.and.arrow.down.fill", color: .queued) { parts.stage.view?.decide(.chute) }
-                    .disabled(current == nil)
-                    .accessibilityHint("Puts it in the chute")
-            }
+        HStack(spacing: 12) {
+            control("Keep", icon: "checkmark", color: .kept) { parts.stage.view?.decide(.keep) }
+                .disabled(current == nil)
+            control("Undo", icon: "arrow.uturn.backward", color: .white) { undo() }
+                // While iOS deletes the chute, nothing in it can come back.
+                .disabled(deck.actions.isEmpty || model.isEmptying)
+            control("Chute", id: "queue", icon: "tray.and.arrow.down.fill", color: .queued) { parts.stage.view?.decide(.chute) }
+                .disabled(current == nil)
+                .accessibilityHint("Puts it in the chute")
         }
         .padding(.horizontal, 16)
         .padding(.bottom, 8)
@@ -220,7 +234,7 @@ struct DeckView: View {
             VStack(spacing: 10) {
                 if let next {
                     wideButton("Continue with \(next.title)", fill: .white, text: .black) {
-                        model.review(.month(next))
+                        model.review(.month(next), isReversed: deck.isReversed)
                     }
                 }
                 wideButton("Back to overview", fill: .surface, text: .white) { model.closeDeck() }

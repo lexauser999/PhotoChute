@@ -225,7 +225,7 @@ final class SwipeRuleTests: XCTestCase {
         XCTAssertEqual(rule(-130, -90), .keep)
         XCTAssertEqual(rule(-90, -130), .chute)
         XCTAssertNil(rule(-5, 0, speed: (-900, 0)), "Too short to be meant")
-        XCTAssertNil(rule(-25, 5, speed: (-900, 0)), "A twitch is not a flick")
+        XCTAssertNil(rule(-15, 5, speed: (-900, 0)), "A twitch is not a flick")
         XCTAssertNil(rule(-120, -118), "Halfway between two directions means neither")
         XCTAssertNil(SwipeRule.lean(of: CGPoint(x: -20, y: -20)))
     }

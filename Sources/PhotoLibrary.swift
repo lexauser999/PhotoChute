@@ -48,12 +48,14 @@ enum PhotoLibrary {
     struct Summary {
         var count = 0
         var cover: PHAsset?
+        fileprivate(set) var newest: PHAsset?
         /// Newest first.
         fileprivate(set) var dates: [Date] = []
         fileprivate var coverRank = -1
 
         /// The best cover is a favourite, then a landscape photo. Screenshots come last.
         fileprivate mutating func add(_ item: Item) {
+            if newest == nil { newest = item.asset }
             count += 1
             if let date = item.info.date { dates.append(date) }
             var rank = 0

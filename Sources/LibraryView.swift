@@ -5,13 +5,14 @@ import SwiftUI
 struct LibraryView: View {
     private enum Mode: String, CaseIterable { case all = "All", albums = "Albums" }
 
-    @ObservedObject var model: GalleryModel
+    let model: GalleryModel
+    @ObservedObject var feed: LibraryFeed
     @State private var mode = Mode.all
 
     var body: some View {
         NavigationStack {
             Group {
-                if mode == .all { ScopeGrid(model: model, scope: .all) } else { AlbumsList(model: model) }
+                if mode == .all { ScopeGrid(model: model, feed: model.feed, scope: .all) } else { AlbumsList(model: model, feed: feed) }
             }
             .navigationTitle("Library")
             .navigationBarTitleDisplayMode(.inline)
@@ -60,7 +61,7 @@ struct ScopeView: View {
     let scope: Scope
 
     var body: some View {
-        ScopeGrid(model: model, scope: scope)
+        ScopeGrid(model: model, feed: model.feed, scope: scope)
             .navigationTitle(scope.title)
             .navigationBarTitleDisplayMode(.inline)
     }
@@ -68,7 +69,8 @@ struct ScopeView: View {
 
 /// The grid with selection and a way into reviewing.
 struct ScopeGrid: View {
-    @ObservedObject var model: GalleryModel
+    let model: GalleryModel
+    @ObservedObject var feed: LibraryFeed
     let scope: Scope
     /// Shows the open deck, in its own order.
     var isDeck = false
@@ -97,7 +99,7 @@ struct ScopeGrid: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.canvas.ignoresSafeArea())
-        .task(id: Version(library: model.version, isReversed: model.deck?.isReversed)) {
+        .task(id: Version(library: model.version, isReversed: isDeck ? model.deck?.isReversed : nil)) {
             items = isDeck ? (model.deck?.ids ?? []).compactMap { model.item($0) } : model.items(in: scope)
         }
         .toolbar {
@@ -175,7 +177,7 @@ struct JumpSheet: View {
 
     var body: some View {
         NavigationStack {
-            ScopeGrid(model: model, scope: scope, isDeck: isDeck, focus: current) {
+            ScopeGrid(model: model, feed: model.feed, scope: scope, isDeck: isDeck, focus: current) {
                 onPick($0)
                 dismiss()
             }
@@ -205,6 +207,9 @@ struct JumpSheet: View {
             }
         }
         .preferredColorScheme(.dark)
+        // This one is on screen, even when the deck covers the tabs.
+        .onAppear { model.feed.isPaused = false }
+        .onDisappear { model.feed.isPaused = model.deck != nil }
     }
 }
 

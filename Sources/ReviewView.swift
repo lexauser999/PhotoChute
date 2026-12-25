@@ -3,7 +3,8 @@ import SwiftUI
 
 /// The home screen: pick a month or a mix, and start swiping.
 struct ReviewView: View {
-    @ObservedObject var model: GalleryModel
+    let model: GalleryModel
+    @ObservedObject var feed: LibraryFeed
 
     var body: some View {
         let months = model.months
@@ -36,8 +37,9 @@ struct ReviewView: View {
     }
 
     private func latestCard(_ month: GalleryModel.MonthSummary) -> some View {
-        Button { model.review(.month(month.month)) } label: {
-            ThumbnailView(asset: month.cover, pixels: 1200)
+        // Starts with the newest photo. The rows below start on the first day.
+        Button { model.review(.month(month.month), isReversed: true) } label: {
+            ThumbnailView(asset: month.newest, pixels: 1200)
                 .frame(height: 300)
                 .overlay {
                     LinearGradient(colors: [.clear, .black.opacity(0.75)], startPoint: .center, endPoint: .bottom)
@@ -47,7 +49,7 @@ struct ReviewView: View {
                         VStack(alignment: .leading, spacing: 6) {
                             Text("Latest").font(.subheadline.weight(.semibold)).opacity(0.85)
                             Text(month.month.title).font(.title.bold())
-                            Text(progress(month)).font(.subheadline.monospacedDigit())
+                            Text("\(itemCount(month.total)), newest first").font(.subheadline.monospacedDigit())
                         }
                         Spacer()
                         Image(systemName: "play.fill")
@@ -97,7 +99,7 @@ struct ReviewView: View {
                 }
                 .multilineTextAlignment(.leading)
                 .padding(14)
-                .frame(width: 128, height: 140, alignment: .leading)
+                .frame(width: 128, height: 156, alignment: .leading)
                 .background {
                     if let cover = summary?.cover {
                         ThumbnailView(asset: cover).overlay(Color.black.opacity(0.45))

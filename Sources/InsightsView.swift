@@ -2,7 +2,8 @@ import Charts
 import SwiftUI
 
 struct InsightsView: View {
-    @ObservedObject var model: GalleryModel
+    let model: GalleryModel
+    @ObservedObject var feed: LibraryFeed
     @State private var measure = Measure.items
 
     @State private var path: [Scope] = []

@@ -23,9 +23,31 @@ final class CardView: UIView {
     private let message = UILabel()
     private var motion: UIViewPropertyAnimator?
     private var look: UIViewPropertyAnimator?
-    private var requests: [PHImageRequestID] = []
+    private var request: PHImageRequestID?
+    private var hasRequested = false
+    private var hasFull = false
+    private var isDiscarded = false
     private var pixels = CGSize.zero
-    private let retry = UIButton(configuration: .filled())
+    /// Made only when needed, since almost no card ever shows it.
+    private lazy var retry: UIButton = {
+        let button = UIButton(configuration: .filled())
+        button.configuration?.title = "Couldn't load. Try again"
+        button.configuration?.image = UIImage(systemName: "arrow.clockwise")
+        button.configuration?.imagePadding = 8
+        button.configuration?.cornerStyle = .capsule
+        button.configuration?.baseBackgroundColor = UIColor(white: 0, alpha: 0.75)
+        button.configuration?.baseForegroundColor = .white
+        button.addAction(UIAction { [weak self] _ in self?.tryAgain() }, for: .touchUpInside)
+        addSubview(button)
+        return button
+    }()
+    private var hasFailed = false {
+        didSet {
+            guard hasFailed != oldValue else { return }
+            retry.isHidden = !hasFailed
+            setNeedsLayout()
+        }
+    }
 
     init(item: Item) {
         self.item = item
@@ -49,15 +71,6 @@ final class CardView: UIView {
         message.numberOfLines = 0
         message.textAlignment = .center
         addSubview(message)
-        retry.configuration?.title = "Couldn't load. Try again"
-        retry.configuration?.image = UIImage(systemName: "arrow.clockwise")
-        retry.configuration?.imagePadding = 8
-        retry.configuration?.cornerStyle = .capsule
-        retry.configuration?.baseBackgroundColor = UIColor(white: 0, alpha: 0.75)
-        retry.configuration?.baseForegroundColor = .white
-        retry.isHidden = true
-        retry.addAction(UIAction { [weak self] _ in self?.tryAgain() }, for: .touchUpInside)
-        addSubview(retry)
         addSubview(badge)
         badge.alpha = 0
     }
@@ -70,6 +83,7 @@ final class CardView: UIView {
         badge.bounds.size = size
         badge.center = CGPoint(x: bounds.midX, y: bounds.midY)
         message.frame = CGRect(x: 20, y: bounds.maxY - 70, width: max(0, bounds.width - 40), height: 60)
+        guard hasFailed else { return }
         retry.bounds.size = CGSize(width: min(260, max(0, bounds.width - 40)), height: 44)
         retry.center = CGPoint(x: bounds.midX, y: bounds.maxY - 42)
     }
@@ -77,33 +91,53 @@ final class CardView: UIView {
     // MARK: Images
 
     private func tryAgain() {
-        requests = []
-        retry.isHidden = true
+        hasRequested = false
+        hasFailed = false
         load(pixels: pixels)
     }
 
+    /// Asking PhotoKit and unpacking the image both take a few milliseconds, enough to miss a frame.
+    private static let loader = DispatchQueue(label: "card-images", qos: .userInitiated)
+
     func load(pixels: CGSize) {
-        guard requests.isEmpty else { return }
+        guard !hasRequested else { return }
+        hasRequested = true
         self.pixels = pixels
-        let full = PHImageRequestOptions()
-        full.isNetworkAccessAllowed = true
-        // Called more than once: a quick preview first, then the full image.
-        requests.append(PHImageManager.default().requestImage(
-            for: item.asset, targetSize: pixels, contentMode: .aspectFit, options: full
-        ) { [weak self] image, info in
-            guard let self, info?[PHImageCancelledKey] as? Bool != true else { return }
-            if let image {
-                self.imageView.image = image
-                self.fillBackdrop(from: image)
+        let asset = item.asset
+        Self.loader.async { [weak self] in
+            let full = PHImageRequestOptions()
+            full.isNetworkAccessAllowed = true
+            // Called more than once: a quick preview first, then the full image.
+            let request = PHImageManager.default().requestImage(
+                for: asset, targetSize: pixels, contentMode: .aspectFit, options: full
+            ) { image, info in
+                guard info?[PHImageCancelledKey] as? Bool != true else { return }
+                let isDraft = info?[PHImageResultIsDegradedKey] as? Bool == true
+                let isInCloud = info?[PHImageResultIsInCloudKey] as? Bool == true
+                let ready = image?.preparingForDisplay() ?? image
+                DispatchQueue.main.async { self?.show(ready, isDraft: isDraft, isInCloud: isInCloud) }
             }
-            let isDraft = info?[PHImageResultIsDegradedKey] as? Bool == true
-            // Without this, a sharp photo that is still loading could be judged as blurry.
-            self.message.text = isDraft && info?[PHImageResultIsInCloudKey] as? Bool == true
-                ? "Loading the full photo from iCloud…"
-                : nil
-            // A failure leaves the preview on screen, which could pass for a blurry photo.
-            self.retry.isHidden = isDraft || image != nil
-        })
+            DispatchQueue.main.async {
+                if let self, !self.isDiscarded {
+                    self.request = request
+                } else {
+                    PHImageManager.default().cancelImageRequest(request)
+                }
+            }
+        }
+    }
+
+    private func show(_ image: UIImage?, isDraft: Bool, isInCloud: Bool) {
+        guard !hasFull else { return }
+        if let image {
+            imageView.image = image
+            fillBackdrop(from: image)
+            hasFull = !isDraft
+        }
+        // Without this, a sharp photo that is still loading could be judged as blurry.
+        message.text = isDraft && isInCloud ? "Loading the full photo from iCloud…" : nil
+        // A failure leaves the preview on screen, which could pass for a blurry photo.
+        hasFailed = !isDraft && image == nil
     }
 
     /// The first preview is enough for a blur, so it isn't made again for the full image.
@@ -179,24 +213,26 @@ final class CardView: UIView {
         animator.startAnimation()
     }
 
+    /// Only the chute gets a sign. Keeping is what happens to nearly every photo.
     func showBadge(_ decision: Decision?, progress: CGFloat, isArmed: Bool) {
-        badge.alpha = decision == nil ? 0 : min(1, progress * 1.8)
-        if let decision, badge.set(decision, isArmed: isArmed) { setNeedsLayout() }
+        badge.alpha = decision == .chute ? min(1, progress * 1.8) : 0
+        if decision == .chute, badge.set(isArmed: isArmed) { setNeedsLayout() }
     }
 
     func hideBadge() { UIView.animate(withDuration: 0.15) { self.badge.alpha = 0 } }
 
     func discard() {
         freeze()
-        requests.forEach { PHImageManager.default().cancelImageRequest($0) }
+        isDiscarded = true
+        if let request { PHImageManager.default().cancelImageRequest(request) }
         removeFromSuperview()
     }
 }
 
-/// Says what letting go would do. Turns solid once it would.
+/// Says that letting go would put the photo in the chute. Turns solid once it would.
 private final class BadgeView: UIView {
     private let label = UILabel()
-    private var shown: (decision: Decision, isArmed: Bool)?
+    private var shown: Bool?
 
     init() {
         super.init(frame: .zero)
@@ -209,18 +245,18 @@ private final class BadgeView: UIView {
     required init?(coder: NSCoder) { fatalError("Not used from a storyboard") }
 
     /// Returns true if the size may have changed.
-    func set(_ decision: Decision, isArmed: Bool) -> Bool {
-        if let shown, shown == (decision, isArmed) { return false }
-        shown = (decision, isArmed)
-        let color = decision == .keep ? UIColor.kept : UIColor.queued
+    func set(isArmed: Bool) -> Bool {
+        guard shown != isArmed else { return false }
+        shown = isArmed
+        let color = UIColor.queued
         let ink = isArmed ? UIColor.black : color
         let symbol = NSTextAttachment()
         symbol.image = UIImage(
-            systemName: decision == .keep ? "checkmark" : "tray.and.arrow.down.fill",
+            systemName: "tray.and.arrow.down.fill",
             withConfiguration: UIImage.SymbolConfiguration(font: label.font)
         )?.withTintColor(ink, renderingMode: .alwaysOriginal)
         let text = NSMutableAttributedString(attachment: symbol)
-        text.append(NSAttributedString(string: decision == .keep ? "  Keep" : "  Chute", attributes: [
+        text.append(NSAttributedString(string: "  Chute", attributes: [
             .foregroundColor: ink, .font: label.font as Any,
         ]))
         label.attributedText = text
@@ -378,6 +414,28 @@ final class CardStageView: UIView, UIGestureRecognizerDelegate {
         card.center = home + CGPoint(x: parkedX, y: 0)
     }
 
+    // MARK: Frame rate
+
+    private var link: CADisplayLink?
+    private var lastMove = 0.0
+
+    /// While something moves, asks ProMotion screens for their full 120 frames per second.
+    /// Left alone, iOS often settles for fewer.
+    private func keepFast() {
+        lastMove = CACurrentMediaTime()
+        guard link == nil else { return }
+        let link = CADisplayLink(target: self, selector: #selector(stepped(_:)))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
+        link.add(to: .main, forMode: .common)
+        self.link = link
+    }
+
+    @objc private func stepped(_ link: CADisplayLink) {
+        guard mode == nil, CACurrentMediaTime() - lastMove > 0.6 else { return }
+        link.invalidate()
+        self.link = nil
+    }
+
     // MARK: Finger
 
     /// A swipe may take over while a Live Photo is being held.
@@ -408,6 +466,7 @@ final class CardStageView: UIView, UIGestureRecognizerDelegate {
             return
         }
         Haptics.prepare()
+        keepFast()
         // Measured from here, so the card doesn't jump by the distance needed to recognise the drag.
         startTranslation = translation
         let direction = translation == .zero ? velocity : translation
@@ -484,6 +543,7 @@ final class CardStageView: UIView, UIGestureRecognizerDelegate {
     }
 
     private func settle(velocity: CGPoint) {
+        keepFast()
         if mode == .back, let previous, let card = cards[previous.id] {
             card.move(to: home + CGPoint(x: parkedX, y: 0), velocity: velocity, damping: 1, duration: 0.3)
         } else if let top {
@@ -507,6 +567,7 @@ final class CardStageView: UIView, UIGestureRecognizerDelegate {
     func decide(_ choice: Decision, velocity: CGPoint = .zero) {
         guard let item = front.first, let card = cards[item.id] else { return }
         guard onDecide(choice, item) else { return settle(velocity: velocity) }
+        keepFast()
         if armed == nil { Haptics.tick() }
         mode = nil
         armed = nil
@@ -550,6 +611,7 @@ final class CardStageView: UIView, UIGestureRecognizerDelegate {
     /// `step` replaces the usual step back, for undoing with the same movement.
     func goBack(velocity: CGPoint = .zero, by step: (() -> Item?)? = nil) {
         guard let item = previous, let card = cards[item.id] else { return }
+        keepFast()
         mode = nil
         armed = nil
         card.freeze()

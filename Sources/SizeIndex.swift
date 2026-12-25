@@ -12,6 +12,8 @@ actor SizeIndex {
 
     private var cache: [String: Entry] = [:]
     private var isLoaded = false
+    /// New sizes that aren't on disk yet.
+    private var unsaved = 0
     private let url = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("sizes.plist")
 
@@ -21,13 +23,12 @@ actor SizeIndex {
     ) async -> [String: Int64] {
         loadOnce()
         var sizes: [String: Int64] = [:]
-        var found = false
         for (index, asset) in assets.enumerated() {
             if index % 250 == 249 {
                 if Task.isCancelled { break }
                 if index % 2000 == 1999 { progress?(index, sizes) }
                 // Kept as it goes, so an interrupted scan of a large library can resume.
-                if found, index % 5000 == 4999 { store() }
+                if unsaved > 0, index % 5000 == 4999 { store() }
                 await Task.yield()
             }
             let id = asset.localIdentifier
@@ -43,9 +44,10 @@ actor SizeIndex {
             guard let bytes else { continue }
             cache[id] = Entry(modified: modified, bytes: bytes)
             sizes[id] = bytes
-            found = true
+            unsaved += 1
         }
-        if found { store() }
+        // Single items come in with every swipe, and writing means writing all of them.
+        if unsaved >= 200 || (unsaved > 0 && assets.count > 1) { store() }
         return sizes
     }
 
@@ -68,6 +70,7 @@ actor SizeIndex {
     }
 
     private func store() {
+        unsaved = 0
         let encoder = PropertyListEncoder()
         encoder.outputFormat = .binary
         try? encoder.encode(cache).write(to: url, options: .atomic)

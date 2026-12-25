@@ -27,9 +27,9 @@ struct RootView: View {
 
     private var tabs: some View {
         TabView {
-            ReviewView(model: model).tabItem { Label("Review", systemImage: "rectangle.stack") }
-            LibraryView(model: model).tabItem { Label("Library", systemImage: "photo.on.rectangle") }
-            InsightsView(model: model).tabItem { Label("Insights", systemImage: "chart.bar") }
+            ReviewView(model: model, feed: model.feed).tabItem { Label("Review", systemImage: "rectangle.stack") }
+            LibraryView(model: model, feed: model.feed).tabItem { Label("Library", systemImage: "photo.on.rectangle") }
+            InsightsView(model: model, feed: model.feed).tabItem { Label("Insights", systemImage: "chart.bar") }
         }
         .tint(.white)
     }
