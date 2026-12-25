@@ -1,0 +1,30 @@
+name: PhotoChute
+options:
+  bundleIdPrefix: com.photochute
+  deploymentTarget:
+    iOS: "16.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  PhotoChute:
+    type: application
+    platform: iOS
+    sources: [Sources]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.photochute.app
+        TARGETED_DEVICE_FAMILY: "1"
+        ENABLE_PREVIEWS: "NO"
+    info:
+      path: build/PhotoChute-Info.plist
+      properties:
+        CFBundleDisplayName: PhotoChute
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSRequiresIPhoneOS: true
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        NSPhotoLibraryUsageDescription: PhotoChute shows your photos one at a time and deletes the ones you put in the chute, only when you empty it.
