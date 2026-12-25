@@ -157,12 +157,11 @@ final class PhotoChuteUITests: XCTestCase {
         app.buttons["closeDeck"].tap()
     }
 
-    func test5LivePhoto() throws {
+    func test5LivePhoto() {
         app.tabBars.buttons["Albums"].tap()
+        XCTAssertTrue(app.buttons["category-livePhotos"].waitForExistence(timeout: 10), "No Live Photo was imported")
         app.buttons["category-livePhotos"].tap()
-        guard app.cells["gridItem"].firstMatch.waitForExistence(timeout: 5) else {
-            throw XCTSkip("The simulator didn't import the pair as a Live Photo")
-        }
+        XCTAssertTrue(app.cells["gridItem"].firstMatch.waitForExistence(timeout: 10))
         app.cells["gridItem"].firstMatch.tap()
         let play = app.buttons["playLive"]
         XCTAssertTrue(play.waitForExistence(timeout: 10), app.debugDescription)

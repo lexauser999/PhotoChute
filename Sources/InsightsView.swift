@@ -135,8 +135,9 @@ struct InsightsView: View {
             .chartXAxis {
                 // Too many labels would overlap.
                 let step = max(1, Int((Double(stats.years.count) / 6).rounded(.up)))
-                AxisMarks(values: stride(from: step / 2, to: stats.years.count, by: step).map { String(stats.years[$0].year) }) {
-                    AxisValueLabel().foregroundStyle(Color.subdued)
+                AxisMarks(values: stride(from: step / 2, to: stats.years.count, by: step).map { String(stats.years[$0].year) }) { value in
+                    // At its natural width, since the last label would otherwise be cut off.
+                    AxisValueLabel { Text(value.as(String.self) ?? "").fixedSize() }.foregroundStyle(Color.subdued)
                 }
             }
             .chartYAxis {

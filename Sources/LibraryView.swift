@@ -136,6 +136,7 @@ struct ScopeGrid: View {
             HStack(spacing: 8) {
                 Text(chosen.isEmpty ? "Tap or slide to select" : "\(chosen.count.formatted()) selected")
                     .font(.subheadline.weight(.semibold).monospacedDigit())
+                    .lineLimit(1).minimumScaleFactor(0.8)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 ShareButton(items: { chosen }) {
                     Image(systemName: "square.and.arrow.up").frame(width: 44, height: 44)
@@ -146,7 +147,8 @@ struct ScopeGrid: View {
                 .accessibilityLabel("Favourite")
                 Button { model.set(.chute, for: chosen); endOrStart() } label: {
                     Label("Chute", systemImage: "tray.and.arrow.down.fill")
-                        .font(.headline).foregroundColor(.black).padding(.horizontal, 16).frame(minHeight: 44)
+                        .font(.headline).lineLimit(1).fixedSize()
+                        .foregroundColor(.black).padding(.horizontal, 16).frame(minHeight: 44)
                 }
                 .buttonStyle(TileButtonStyle(fill: .queued, radius: 22))
                 .accessibilityIdentifier("chuteSelected")

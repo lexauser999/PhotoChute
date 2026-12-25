@@ -17,6 +17,7 @@ final class CardView: UIView {
     var isLeaving = false
 
     private let backdrop = UIImageView()
+    private var hasBackdrop = false
     private let imageView = UIImageView()
     private let badge = BadgeView()
     private let message = UILabel()
@@ -64,19 +65,6 @@ final class CardView: UIView {
 
     func load(pixels: CGSize) {
         guard requests.isEmpty else { return }
-        let small = PHImageRequestOptions()
-        small.deliveryMode = .fastFormat
-        small.resizeMode = .fast
-        small.isNetworkAccessAllowed = true
-        requests.append(PHImageManager.default().requestImage(
-            for: item.asset, targetSize: CGSize(width: 80, height: 80), contentMode: .aspectFill, options: small
-        ) { [weak self] image, _ in
-            guard let image else { return }
-            DispatchQueue.global(qos: .userInitiated).async {
-                let soft = Self.blur(image)
-                DispatchQueue.main.async { self?.backdrop.image = soft }
-            }
-        })
         let full = PHImageRequestOptions()
         full.isNetworkAccessAllowed = true
         // Called more than once: a quick preview first, then the full image.
@@ -84,7 +72,10 @@ final class CardView: UIView {
             for: item.asset, targetSize: pixels, contentMode: .aspectFit, options: full
         ) { [weak self] image, info in
             guard let self, info?[PHImageCancelledKey] as? Bool != true else { return }
-            if let image { self.imageView.image = image }
+            if let image {
+                self.imageView.image = image
+                self.fillBackdrop(from: image)
+            }
             let isDraft = info?[PHImageResultIsDegradedKey] as? Bool == true
             // Without this, a sharp photo that is still loading could be judged as blurry.
             self.message.text = isDraft && info?[PHImageResultIsInCloudKey] as? Bool == true
@@ -93,7 +84,18 @@ final class CardView: UIView {
         })
     }
 
-    private static let blurContext = CIContext()
+    /// The first preview is enough for a blur, so it isn't made again for the full image.
+    private func fillBackdrop(from image: UIImage) {
+        guard !hasBackdrop else { return }
+        hasBackdrop = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            let soft = Self.blur(image)
+            DispatchQueue.main.async { [weak self] in self?.backdrop.image = soft }
+        }
+    }
+
+    /// Runs on the CPU. For an image this small that is quick, and it leaves the GPU to the animation.
+    private static let blurContext = CIContext(options: [.useSoftwareRenderer: true])
 
     /// Blurred once from a tiny image. A live blur would have to be redrawn on every frame.
     private static func blur(_ image: UIImage) -> UIImage? {
