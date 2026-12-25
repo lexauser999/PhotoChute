@@ -24,6 +24,8 @@ final class CardView: UIView {
     private var motion: UIViewPropertyAnimator?
     private var look: UIViewPropertyAnimator?
     private var requests: [PHImageRequestID] = []
+    private var pixels = CGSize.zero
+    private let retry = UIButton(configuration: .filled())
 
     init(item: Item) {
         self.item = item
@@ -47,6 +49,15 @@ final class CardView: UIView {
         message.numberOfLines = 0
         message.textAlignment = .center
         addSubview(message)
+        retry.configuration?.title = "Couldn't load. Try again"
+        retry.configuration?.image = UIImage(systemName: "arrow.clockwise")
+        retry.configuration?.imagePadding = 8
+        retry.configuration?.cornerStyle = .capsule
+        retry.configuration?.baseBackgroundColor = UIColor(white: 0, alpha: 0.75)
+        retry.configuration?.baseForegroundColor = .white
+        retry.isHidden = true
+        retry.addAction(UIAction { [weak self] _ in self?.tryAgain() }, for: .touchUpInside)
+        addSubview(retry)
         addSubview(badge)
         badge.alpha = 0
     }
@@ -59,12 +70,21 @@ final class CardView: UIView {
         badge.bounds.size = size
         badge.center = CGPoint(x: bounds.midX, y: bounds.midY)
         message.frame = CGRect(x: 20, y: bounds.maxY - 70, width: max(0, bounds.width - 40), height: 60)
+        retry.bounds.size = CGSize(width: min(260, max(0, bounds.width - 40)), height: 44)
+        retry.center = CGPoint(x: bounds.midX, y: bounds.maxY - 42)
     }
 
     // MARK: Images
 
+    private func tryAgain() {
+        requests = []
+        retry.isHidden = true
+        load(pixels: pixels)
+    }
+
     func load(pixels: CGSize) {
         guard requests.isEmpty else { return }
+        self.pixels = pixels
         let full = PHImageRequestOptions()
         full.isNetworkAccessAllowed = true
         // Called more than once: a quick preview first, then the full image.
@@ -80,7 +100,9 @@ final class CardView: UIView {
             // Without this, a sharp photo that is still loading could be judged as blurry.
             self.message.text = isDraft && info?[PHImageResultIsInCloudKey] as? Bool == true
                 ? "Loading the full photo from iCloud…"
-                : (image == nil && !isDraft ? "The full photo couldn't be loaded" : nil)
+                : nil
+            // A failure leaves the preview on screen, which could pass for a blurry photo.
+            self.retry.isHidden = isDraft || image != nil
         })
     }
 
@@ -230,6 +252,7 @@ final class CardStageView: UIView, UIGestureRecognizerDelegate {
     var onDecide: (Decision, Item) -> Bool = { _, _ in true }
     /// Returns the item before the one that came back.
     var onBack: () -> Item? = { nil }
+    var onUndo: () -> Void = {}
     var onTap: (Item) -> Void = { _ in }
     /// Runs while SwiftUI updates its views, so it must not publish anything directly.
     var onTopChange: (CardView?) -> Void = { _ in }
@@ -258,6 +281,7 @@ final class CardStageView: UIView, UIGestureRecognizerDelegate {
             UIAccessibilityCustomAction(name: "Keep") { [weak self] _ in self?.decide(.keep); return true },
             UIAccessibilityCustomAction(name: "Put in the chute") { [weak self] _ in self?.decide(.chute); return true },
             UIAccessibilityCustomAction(name: "Go back") { [weak self] _ in self?.goBack(); return true },
+            UIAccessibilityCustomAction(name: "Undo") { [weak self] _ in self?.onUndo(); return true },
         ]
     }
 
@@ -413,8 +437,13 @@ final class CardStageView: UIView, UIGestureRecognizerDelegate {
             if !UIAccessibility.isReduceMotionEnabled {
                 top.transform = CGAffineTransform(rotationAngle: max(-10, min(10, offset.x / 22)) * .pi / 180)
             }
-            let leansToKeep = -offset.x >= -offset.y
-            let progress = max(0, leansToKeep ? -offset.x / SwipeRule.keepDistance : -offset.y / SwipeRule.chuteDistance)
+            let lean = SwipeRule.lean(of: offset)
+            let progress: CGFloat
+            switch lean {
+            case .keep: progress = -offset.x / SwipeRule.keepDistance
+            case .chute: progress = -offset.y / SwipeRule.chuteDistance
+            case nil: progress = 0
+            }
             if front.count > 1, let next = cards[front[1].id] {
                 next.freeze()
                 let scale = 0.93 + 0.07 * min(1, progress)
@@ -423,9 +452,9 @@ final class CardStageView: UIView, UIGestureRecognizerDelegate {
             let new = SwipeRule.decision(at: offset)
             if new != armed {
                 armed = new
-                if new != nil { Haptics.tick() }
+                if new != nil { Haptics.tick() } else { Haptics.release() }
             }
-            top.showBadge(progress > 0.12 ? (leansToKeep ? .keep : .chute) : nil, progress: progress, isArmed: new != nil)
+            top.showBadge(progress > 0.12 ? lean : nil, progress: progress, isArmed: new != nil)
         case .back:
             guard let previous, let card = cards[previous.id] else { return }
             let offset = base + delta
@@ -518,7 +547,8 @@ final class CardStageView: UIView, UIGestureRecognizerDelegate {
         show(Array(front.dropFirst()), previous: item)
     }
 
-    func goBack(velocity: CGPoint = .zero) {
+    /// `step` replaces the usual step back, for undoing with the same movement.
+    func goBack(velocity: CGPoint = .zero, by step: (() -> Item?)? = nil) {
         guard let item = previous, let card = cards[item.id] else { return }
         mode = nil
         armed = nil
@@ -528,7 +558,7 @@ final class CardStageView: UIView, UIGestureRecognizerDelegate {
         card.restyle(.identity, duration: 0.15)
         card.move(to: home, velocity: velocity, damping: 0.85, duration: 0.4)
         Haptics.tick()
-        let before = onBack()
+        let before = (step ?? onBack)()
         show([item] + front.prefix(3), previous: before)
     }
 }
@@ -545,6 +575,7 @@ struct CardStage: UIViewRepresentable {
     let handle: StageHandle
     let onDecide: (Decision, Item) -> Bool
     let onBack: () -> Item?
+    let onUndo: () -> Void
     let onTap: (Item) -> Void
     let onTopChange: (CardView?) -> Void
 
@@ -557,6 +588,7 @@ struct CardStage: UIViewRepresentable {
     func updateUIView(_ view: CardStageView, context: Context) {
         view.onDecide = onDecide
         view.onBack = onBack
+        view.onUndo = onUndo
         view.onTap = onTap
         view.onTopChange = onTopChange
         view.show(front, previous: previous)

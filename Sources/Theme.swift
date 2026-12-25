@@ -79,10 +79,13 @@ struct EmptyNote: View {
 
 @MainActor
 enum Haptics {
+    private static let soft = UIImpactFeedbackGenerator(style: .soft)
     private static let impact = UIImpactFeedbackGenerator(style: .light)
 
     static func prepare() { impact.prepare() }
     static func tick() { impact.impactOccurred() }
+    /// Softer, for "letting go does nothing now".
+    static func release() { soft.impactOccurred(intensity: 0.6) }
     static func success() { UINotificationFeedbackGenerator().notificationOccurred(.success) }
 }
 
@@ -167,6 +170,10 @@ extension Scope {
         case .largest: return "Largest files"
         case .quickSeries: return "Taken seconds apart"
         case .oldScreenshots: return "Old screenshots"
+        case .shortVideos: return "Very short videos"
+        case .largeVideos: return "Large videos"
+        case .year(let year): return String(year)
+        case .day(let month, let day): return month.dayText(day)
         case .month(let month): return month.title
         case .category(let category): return category.title
         case .album(_, let title): return title
@@ -177,6 +184,9 @@ extension Scope {
 extension Item {
     var day: String { info.date?.formatted(date: .long, time: .omitted) ?? "No date" }
     var time: String? { info.date?.formatted(date: .omitted, time: .shortened) }
+
+    /// Short enough to fit beside other things: "Dec 14, 2026 at 4:20 PM" in the style of the region.
+    var moment: String { info.date?.formatted(date: .abbreviated, time: .shortened) ?? "No date" }
 
     /// For VoiceOver.
     var spoken: String {
@@ -202,19 +212,66 @@ func durationText(_ seconds: Double) -> String {
         : String(format: "%d:%02d", minutes, rest)
 }
 
+/// A short fact about one item.
+struct Pill: View {
+    let text: String
+    var isQueued = false
+
+    var body: some View {
+        Text(text)
+            .font(.caption.weight(.semibold).monospacedDigit())
+            .foregroundColor(isQueued ? .canvas : .white)
+            .lineLimit(1)
+            .padding(.horizontal, 8)
+            .frame(minHeight: 22)
+            .background(isQueued ? Color.queued : .white.opacity(0.14), in: Capsule())
+            .fixedSize()
+    }
+}
+
 /// The size of one file. Empty until it is known, and it stays empty if iOS doesn't tell.
 struct FileSizeText: View {
     let item: Item
     var before = ""
+    var isPill = false
     @State private var known: (id: String, bytes: Int64)?
 
     var body: some View {
-        Text(known.flatMap { $0.id == item.id ? before + sizeText($0.bytes) : nil } ?? "")
-            .task(id: item.id) {
-                let bytes = await SizeIndex.shared.sizes(of: [item.asset])[item.id]
-                if !Task.isCancelled { known = bytes.map { (item.id, $0) } }
+        let text = known.flatMap { $0.id == item.id ? before + sizeText($0.bytes) : nil }
+        ZStack {
+            if let text { if isPill { Pill(text: text) } else { Text(text) } } else { Color.clear.frame(width: 1, height: 1) }
+        }
+        .task(id: item.id) {
+            let bytes = await SizeIndex.shared.sizes(of: [item.asset])[item.id]
+            if !Task.isCancelled { known = bytes.map { (item.id, $0) } }
+        }
+        .accessibilityIdentifier("fileSize")
+    }
+}
+
+/// What kind of item this is, where the picture alone doesn't say.
+struct FactPills: View {
+    @ObservedObject var model: GalleryModel
+    let item: Item
+    @State private var frames: (id: String, count: Int)?
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if model.isQueued(item.id) { Pill(text: "In chute", isQueued: true) }
+            FileSizeText(item: item, isPill: true)
+            if item.info.isBurst {
+                Pill(text: frames.flatMap { $0.id == item.id ? "Burst · \($0.count.formatted())" : nil } ?? "Burst")
+                    .task(id: item.id) {
+                        let asset = item.asset
+                        let count = await Task.detached { PhotoLibrary.frames(of: asset).count }.value
+                        if !Task.isCancelled { frames = (item.id, count) }
+                    }
             }
-            .accessibilityIdentifier("fileSize")
+            if item.info.isScreenCapture { Pill(text: item.info.kind == .video ? "Screen recording" : "Screenshot") }
+            if item.info.isPanorama { Pill(text: "Panorama") }
+        }
+        // Larger text would push the photo off the screen.
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
     }
 }
 

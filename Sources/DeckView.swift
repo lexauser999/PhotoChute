@@ -5,6 +5,7 @@ struct DeckView: View {
     @ObservedObject var model: GalleryModel
     @StateObject private var parts = Parts()
     @State private var showsGallery = false
+    @State private var toast: String?
     @Environment(\.scenePhase) private var scenePhase
 
     /// Created once and kept. Not observed here, so playback never redraws the deck.
@@ -21,8 +22,6 @@ struct DeckView: View {
         // Stays filled in while the cover slides away.
         let deck = model.deck ?? Deck(scope: .all, ids: [], isQueued: { _ in false })
         let current = model.item(deck.current)
-        // While iOS deletes the chute, nothing in it can come back.
-        let previous = model.isEmptying ? nil : model.item(deck.previous)
         VStack(spacing: 12) {
             header(deck)
             if let current { details(current) }
@@ -30,10 +29,11 @@ struct DeckView: View {
                 if current == nil, model.deck != nil { finished(deck) }
                 CardStage(
                     front: model.upcoming(),
-                    previous: previous,
+                    previous: model.item(deck.previous),
                     handle: parts.stage,
-                    onDecide: { model.swipe($0, $1) },
+                    onDecide: decide,
                     onBack: { model.goBack() },
+                    onUndo: undo,
                     onTap: open,
                     onTopChange: { card in
                         // Called while views update, so publishing has to wait.
@@ -42,10 +42,29 @@ struct DeckView: View {
                 )
                 .allowsHitTesting(current != nil)
                 .accessibilityHidden(current == nil)
+                VStack {
+                    Spacer()
+                    if let toast {
+                        Text(toast).font(.subheadline.weight(.semibold)).foregroundColor(.white)
+                            .padding(.horizontal, 16).frame(minHeight: 40)
+                            .background(.black.opacity(0.8), in: Capsule())
+                            .accessibilityIdentifier("toast")
+                    } else if !deck.hasMoved, current != nil, let resume = model.resumePoint {
+                        Button { model.jump(to: resume.id) } label: {
+                            Label("Continue at \(resume.number.formatted()) of \(deck.ids.count.formatted())", systemImage: "arrow.right")
+                                .font(.headline.monospacedDigit()).foregroundColor(.canvas)
+                                .padding(.horizontal, 20).frame(minHeight: 48)
+                        }
+                        .buttonStyle(TileButtonStyle(fill: .white, radius: 24))
+                        .shadow(color: .black.opacity(0.4), radius: 10, y: 3)
+                        .accessibilityIdentifier("resume")
+                    }
+                }
+                .padding(.bottom, 16)
             }
             .zIndex(1)
             if current != nil { MediaBar(media: parts.media).padding(.horizontal, 16) }
-            controls(deck, current, canGoBack: previous != nil)
+            controls(deck, current)
         }
         .foregroundColor(.white)
         .background(Color.canvas.ignoresSafeArea())
@@ -54,7 +73,38 @@ struct DeckView: View {
         .onDisappear { parts.media.stop() }
         .onChange(of: showsGallery) { parts.media.pause($0, for: .covered) }
         .sheet(isPresented: $showsGallery) {
-            JumpSheet(model: model, scope: deck.scope, ids: deck.ids, current: deck.current) { model.jump(to: $0.id) }
+            JumpSheet(model: model, scope: deck.scope, isDeck: true, current: deck.current) { model.jump(to: $0.id) }
+        }
+    }
+
+    private func decide(_ decision: Decision, _ item: Item) -> Bool {
+        let wasQueued = model.isQueued(item.id)
+        guard model.swipe(decision, item) else { return false }
+        if wasQueued, decision == .keep { show("Taken out of the chute") }
+        return true
+    }
+
+    /// The card slides back in if it is the one that left last. Otherwise the deck just goes there.
+    private func undo() {
+        guard let last = model.deck?.actions.last else { return }
+        let wasQueued = model.isQueued(last.id)
+        if model.deck?.previous == last.id, let stage = parts.stage.view {
+            stage.goBack { model.undo() }
+        } else {
+            _ = model.undo()
+            Haptics.tick()
+        }
+        if model.isQueued(last.id) != wasQueued {
+            show(wasQueued ? "Taken out of the chute" : "Back in the chute")
+        }
+    }
+
+    private func show(_ text: String) {
+        withAnimation(.easeOut(duration: 0.2)) { toast = text }
+        UIAccessibility.post(notification: .announcement, argument: text)
+        Task {
+            try? await Task.sleep(nanoseconds: 1_800_000_000)
+            if toast == text { withAnimation { toast = nil } }
         }
     }
 
@@ -102,17 +152,10 @@ struct DeckView: View {
     private func details(_ item: Item) -> some View {
         let isFavourite = model.isFavourite(item)
         return HStack(spacing: 4) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(item.day).font(.headline).lineLimit(1).minimumScaleFactor(0.7)
-                HStack(spacing: 0) {
-                    Text([item.time, item.info.isScreenCapture
-                        ? (item.info.kind == .video ? "Screen recording" : "Screenshot") : nil]
-                        .compactMap { $0 }.joined(separator: "  ·  "))
-                    FileSizeText(item: item, before: item.time == nil ? "" : "  ·  ")
-                    if model.isQueued(item.id) { Text("  ·  In chute").foregroundColor(.queued) }
-                }
-                .lineLimit(1)
-                .font(.subheadline.monospacedDigit()).foregroundColor(.subdued)
+            VStack(alignment: .leading, spacing: 5) {
+                Text(item.moment).font(.headline).lineLimit(1).minimumScaleFactor(0.7)
+                    .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+                FactPills(model: model, item: item)
             }
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("date")
@@ -124,15 +167,11 @@ struct DeckView: View {
             }
             .accessibilityLabel(isFavourite ? "Remove from favourites" : "Favourite")
             .accessibilityIdentifier("favourite")
-            ShareButton(items: { [item] }) {
-                Image(systemName: "square.and.arrow.up")
-                    .font(.title3).frame(width: 44, height: 44).contentShape(Rectangle())
-            }
         }
         .padding(.horizontal, 16)
     }
 
-    private func controls(_ deck: Deck, _ current: Item?, canGoBack: Bool) -> some View {
+    private func controls(_ deck: Deck, _ current: Item?) -> some View {
         VStack(spacing: 8) {
             if !deck.hasMoved, current != nil {
                 Text("Left to keep, up for the chute, right to go back")
@@ -141,9 +180,10 @@ struct DeckView: View {
             HStack(spacing: 12) {
                 control("Keep", icon: "checkmark", color: .kept) { parts.stage.view?.decide(.keep) }
                     .disabled(current == nil)
-                control("Undo", icon: "arrow.uturn.backward", color: .white) { parts.stage.view?.goBack() }
-                    .disabled(!canGoBack)
-                control("Delete", icon: "tray.and.arrow.down.fill", color: .queued) { parts.stage.view?.decide(.chute) }
+                control("Undo", icon: "arrow.uturn.backward", color: .white) { undo() }
+                    // While iOS deletes the chute, nothing in it can come back.
+                    .disabled(deck.actions.isEmpty || model.isEmptying)
+                control("Chute", id: "queue", icon: "tray.and.arrow.down.fill", color: .queued) { parts.stage.view?.decide(.chute) }
                     .disabled(current == nil)
                     .accessibilityHint("Puts it in the chute")
             }
@@ -153,7 +193,7 @@ struct DeckView: View {
     }
 
     private func control(
-        _ title: String, icon: String, color: Color, action: @escaping () -> Void
+        _ title: String, id: String? = nil, icon: String, color: Color, action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
             VStack(spacing: 4) {
@@ -164,7 +204,7 @@ struct DeckView: View {
         }
         .buttonStyle(TileButtonStyle())
         .accessibilityLabel(title)
-        .accessibilityIdentifier(title.lowercased())
+        .accessibilityIdentifier(id ?? title.lowercased())
     }
 
     private func finished(_ deck: Deck) -> some View {

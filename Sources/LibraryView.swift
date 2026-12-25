@@ -1,17 +1,17 @@
 import Photos
 import SwiftUI
 
-/// Browsing: a card per month, or every photo in one grid.
+/// Browsing: every photo in one grid, or by category and album. Months are on Review.
 struct LibraryView: View {
-    private enum Mode: String, CaseIterable { case months = "Months", all = "All" }
+    private enum Mode: String, CaseIterable { case all = "All", albums = "Albums" }
 
     @ObservedObject var model: GalleryModel
-    @State private var mode = Mode.months
+    @State private var mode = Mode.all
 
     var body: some View {
         NavigationStack {
             Group {
-                if mode == .months { months } else { ScopeGrid(model: model, scope: .all) }
+                if mode == .all { ScopeGrid(model: model, scope: .all) } else { AlbumsList(model: model) }
             }
             .navigationTitle("Library")
             .navigationBarTitleDisplayMode(.inline)
@@ -27,28 +27,6 @@ struct LibraryView: View {
             }
             .navigationDestination(for: Scope.self) { ScopeView(model: model, scope: $0) }
         }
-    }
-
-    private var months: some View {
-        let years = Dictionary(grouping: model.months, by: \.month.year)
-        return ScrollView {
-            LazyVStack(alignment: .leading, spacing: 12) {
-                ForEach(years.keys.sorted(by: >), id: \.self) { year in
-                    Text(year == 0 ? "No date" : String(year)).font(.title.bold()).padding(.top, 12)
-                    ForEach(years[year] ?? []) { item in
-                        NavigationLink(value: Scope.month(item.month)) {
-                            CoverCard(asset: item.cover, title: item.month.name, count: item.total, pixels: 1200)
-                                .frame(height: 190)
-                        }
-                        .buttonStyle(CardButtonStyle())
-                        .accessibilityIdentifier("monthCard")
-                    }
-                }
-            }
-            .padding(.horizontal, 16)
-            .padding(.bottom, 24)
-        }
-        .background(Color.canvas.ignoresSafeArea())
     }
 }
 
@@ -92,8 +70,8 @@ struct ScopeView: View {
 struct ScopeGrid: View {
     @ObservedObject var model: GalleryModel
     let scope: Scope
-    /// Given when the order is already decided, as in an open deck.
-    var ids: [String]?
+    /// Shows the open deck, in its own order.
+    var isDeck = false
     var focus: String?
     /// Turns the grid into a way to go somewhere, without its own review button.
     var onPick: ((Item) -> Void)?
@@ -119,7 +97,9 @@ struct ScopeGrid: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.canvas.ignoresSafeArea())
-        .task(id: model.version) { items = ids?.compactMap { model.item($0) } ?? model.items(in: scope) }
+        .task(id: Version(library: model.version, isReversed: model.deck?.isReversed)) {
+            items = isDeck ? (model.deck?.ids ?? []).compactMap { model.item($0) } : model.items(in: scope)
+        }
         .toolbar {
             ToolbarItem(placement: scope == .all && onPick == nil ? .navigationBarLeading : .navigationBarTrailing) {
                 Button(isSelecting ? "Done" : "Select") { endOrStart() }
@@ -129,6 +109,11 @@ struct ScopeGrid: View {
                 ToolbarItem(placement: .navigationBarTrailing) { ChuteButton(model: model) }
             }
         }
+    }
+
+    private struct Version: Equatable {
+        let library: Int
+        let isReversed: Bool?
     }
 
     private func endOrStart() {
@@ -181,16 +166,16 @@ struct ScopeGrid: View {
 
 /// The gallery behind a title: tap an item to go to it.
 struct JumpSheet: View {
-    let model: GalleryModel
+    @ObservedObject var model: GalleryModel
     let scope: Scope
-    var ids: [String]?
+    var isDeck = false
     let current: String?
     let onPick: (Item) -> Void
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
-            ScopeGrid(model: model, scope: scope, ids: ids, focus: current) {
+            ScopeGrid(model: model, scope: scope, isDeck: isDeck, focus: current) {
                 onPick($0)
                 dismiss()
             }
@@ -201,6 +186,21 @@ struct JumpSheet: View {
                     Button { dismiss() } label: { Image(systemName: "xmark") }
                         .accessibilityLabel("Close")
                         .accessibilityIdentifier("closeJump")
+                }
+                if isDeck, let deck = model.deck {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Menu {
+                            Button { model.startOver(); dismiss() } label: {
+                                Label("Start Over", systemImage: "arrow.counterclockwise")
+                            }
+                            Button { model.reverseDeck() } label: {
+                                Label("Reverse Order", systemImage: "arrow.up.arrow.down")
+                            }
+                        } label: { Image(systemName: "ellipsis") }
+                            .accessibilityLabel("Options")
+                            .accessibilityValue(deck.isReversed ? "Reversed" : "")
+                            .accessibilityIdentifier("deckOptions")
+                    }
                 }
             }
         }

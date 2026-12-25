@@ -10,12 +10,10 @@ struct Item: Identifiable {
         self.asset = asset
         var info = MediaInfo(id: asset.localIdentifier)
         if let date = asset.creationDate {
-            let parts = calendar.dateComponents([.year, .month, .day, .hour, .weekday], from: date)
+            let parts = calendar.dateComponents([.year, .month, .day], from: date)
             info.date = date
             info.month = Month(year: parts.year ?? 0, month: parts.month ?? 0)
             info.day = parts.day ?? 0
-            info.hour = parts.hour ?? 0
-            info.weekday = parts.weekday ?? 0
         }
         let traits = asset.mediaSubtypes
         if asset.mediaType == .video {
@@ -50,11 +48,14 @@ enum PhotoLibrary {
     struct Summary {
         var count = 0
         var cover: PHAsset?
+        /// Newest first.
+        fileprivate(set) var dates: [Date] = []
         fileprivate var coverRank = -1
 
         /// The best cover is a favourite, then a landscape photo. Screenshots come last.
         fileprivate mutating func add(_ item: Item) {
             count += 1
+            if let date = item.info.date { dates.append(date) }
             var rank = 0
             if !item.info.isScreenCapture { rank += 4 }
             if item.info.isFavourite { rank += 2 }
@@ -72,8 +73,8 @@ enum PhotoLibrary {
         var indexByID: [String: Int] = [:]
         var months: [Month: Summary] = [:]
         var categories: [Category: Summary] = [:]
-        /// Items taken within seconds of each other.
-        var series: [String] = []
+        /// Items in sets that take a rule to find.
+        var targets: [Scope: [String]] = [:]
     }
 
     static func fetch() async -> PHFetchResult<PHAsset> {
@@ -89,6 +90,7 @@ enum PhotoLibrary {
     static func contents(of result: PHFetchResult<PHAsset>) async -> Contents {
         let calendar = Calendar(identifier: .gregorian)
         let today = Self.today(calendar)
+        let now = Date()
         var contents = Contents()
         contents.items.reserveCapacity(result.count)
         contents.indexByID.reserveCapacity(result.count)
@@ -97,11 +99,15 @@ enum PhotoLibrary {
             contents.items.append(item)
             contents.indexByID[item.id] = index
             contents.months[item.info.month, default: Summary()].add(item)
+            for scope in Target.scopes(of: item.info, now: now) {
+                contents.targets[scope, default: []].append(item.id)
+            }
             for category in Category.allCases where category.contains(item.info, today: today) {
                 contents.categories[category, default: Summary()].add(item)
             }
         }
-        contents.series = QuickSeries.ids(in: contents.items.map(\.info))
+        let series = QuickSeries.ids(in: contents.items.map(\.info))
+        if !series.isEmpty { contents.targets[.quickSeries] = series }
         return contents
     }
 
@@ -145,6 +151,30 @@ enum PhotoLibrary {
         let options = PHFetchOptions()
         options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
         return PHAsset.fetchAssets(in: album, options: options)
+    }
+
+    // MARK: Bursts
+
+    /// A burst shows up as one item. These are all of its frames.
+    static func frames(of asset: PHAsset) -> [PHAsset] {
+        guard asset.representsBurst, let burst = asset.burstIdentifier else { return [asset] }
+        let options = PHFetchOptions()
+        options.includeAllBurstAssets = true
+        var frames: [PHAsset] = []
+        PHAsset.fetchAssets(withBurstIdentifier: burst, options: options).enumerateObjects { frame, _, _ in
+            frames.append(frame)
+        }
+        return frames.isEmpty ? [asset] : frames
+    }
+
+    /// Adds the hidden frames of bursts, so that nothing invisible is left behind.
+    /// Frames someone picked show up as items of their own, so they are never added.
+    static func withHiddenFrames(_ assets: [PHAsset]) async -> [PHAsset] {
+        assets.flatMap { asset in
+            frames(of: asset).filter {
+                $0.localIdentifier == asset.localIdentifier || !$0.burstSelectionTypes.contains(.userPick)
+            }
+        }
     }
 
     // MARK: Changes

@@ -4,6 +4,7 @@ struct ChuteView: View {
     @ObservedObject var model: GalleryModel
     @Environment(\.dismiss) private var dismiss
     @State private var bytes: Int64 = 0
+    @State private var hiddenFrames = 0
 
     private let columns = [GridItem(.adaptive(minimum: 110), spacing: 3)]
     /// iOS can fail to answer a delete request, so waiting must not trap anyone here.
@@ -27,7 +28,9 @@ struct ChuteView: View {
         .preferredColorScheme(.dark)
         .interactiveDismissDisabled(isLocked)
         .task(id: model.chute.count) {
-            let sizes = await SizeIndex.shared.sizes(of: model.chute.map(\.asset))
+            let assets = await PhotoLibrary.withHiddenFrames(model.chute.map(\.asset))
+            if !Task.isCancelled { hiddenFrames = assets.count - model.chute.count }
+            let sizes = await SizeIndex.shared.sizes(of: assets)
             if !Task.isCancelled { bytes = sizes.values.reduce(0, +) }
         }
     }
@@ -94,6 +97,10 @@ struct ChuteView: View {
                     .font(.footnote)
             } else if favourites > 0 {
                 Label("Includes \(favourites.formatted()) of your favourites", systemImage: "heart.fill")
+                    .font(.footnote)
+            }
+            if hiddenFrames > 0 {
+                Label("Also deletes \(hiddenFrames.formatted()) more burst frames", systemImage: "square.stack.3d.down.right")
                     .font(.footnote)
             }
             Button { Task { await model.emptyChute() } } label: {

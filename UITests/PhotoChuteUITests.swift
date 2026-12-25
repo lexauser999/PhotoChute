@@ -45,7 +45,22 @@ final class PhotoChuteUITests: XCTestCase {
         photo.swipeLeft(velocity: .fast)
         photo.swipeUp(velocity: .fast)
         expect(3, chute: 1)
-        app.buttons["delete"].tap()
+        // Looking back leaves the chute alone, and swiping up again keeps it there.
+        photo.swipeRight()
+        expect(2, chute: 1)
+        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'In chute'")).firstMatch.exists)
+        snapshot("2-deck-queued")
+        photo.swipeUp()
+        expect(3, chute: 1)
+        // Undo does take the last decision back. This one was only confirmed.
+        app.buttons["undo"].tap()
+        expect(2, chute: 1)
+        app.buttons["undo"].tap()
+        expect(2, chute: 0)
+        photo.swipeUp()
+        expect(3, chute: 1)
+
+        app.buttons["queue"].tap()
         app.buttons["keep"].tap()
         expect(5, chute: 2)
         for _ in 0..<4 { app.buttons["undo"].tap() }
@@ -58,9 +73,9 @@ final class PhotoChuteUITests: XCTestCase {
                      withVelocity: .slow, thenHoldForDuration: 0.3)
         expect(1, chute: 0)
 
-        // Only the chute is remembered. Everything else starts from the beginning.
+        // The chute is remembered. Everything else starts from the beginning.
         app.buttons["keep"].tap()
-        app.buttons["delete"].tap()
+        app.buttons["queue"].tap()
         expect(3, chute: 1)
         app.terminate()
         app.launchArguments = []
@@ -91,7 +106,7 @@ final class PhotoChuteUITests: XCTestCase {
         cells.element(boundBy: total - 1).tap()
         expect(total, chute: 0)
         XCTAssertEqual(photo.label, target)
-        app.buttons["delete"].tap()
+        app.buttons["queue"].tap()
         XCTAssertTrue(app.staticTexts["1 item in the chute"].waitForExistence(timeout: 10))
         snapshot("3-month-end")
         app.buttons["undo"].tap()
@@ -104,13 +119,34 @@ final class PhotoChuteUITests: XCTestCase {
         XCTAssertTrue(photo.waitForExistence(timeout: 10))
         expect(1, chute: 0)
         XCTAssertEqual(photo.label, first)
+
+        // Continuing is offered, not forced. The jump to the last item doesn't count as progress.
+        snapshot("3-resume")
+        XCTAssertEqual(app.buttons["resume"].label, "Continue at 2 of \(total)")
+        app.buttons["resume"].tap()
+        expect(2, chute: 0)
+        app.buttons["deckTitle"].tap()
+        XCTAssertTrue(app.buttons["deckOptions"].waitForExistence(timeout: 10))
+        app.buttons["deckOptions"].tap()
+        XCTAssertTrue(app.buttons["Reverse Order"].waitForExistence(timeout: 10))
+        snapshot("3-options")
+        app.buttons["Start Over"].tap()
+        expect(1, chute: 0)
+        XCTAssertFalse(app.buttons["resume"].exists)
+
+        // A month reviewed to the end is marked on the overview.
+        for _ in 0..<total { app.buttons["keep"].tap(); usleep(500_000) }
+        app.buttons["closeDeck"].tap()
+        XCTAssertTrue(app.buttons["latestMonth"].waitForExistence(timeout: 10))
+        snapshot("3-finished-month")
     }
 
     func test3LibraryAndViewer() {
-        app.tabBars.buttons["Library"].tap()
-        XCTAssertTrue(app.buttons["monthCard"].firstMatch.waitForExistence(timeout: 10), app.debugDescription)
-        snapshot("4-library")
-        app.buttons["monthCard"].firstMatch.tap()
+        // The first row is the latest month, which has several items.
+        let browse = app.buttons["browseMonth"].firstMatch
+        for _ in 0..<5 where !(browse.exists && browse.frame.maxY < app.frame.height * 0.8) { app.swipeUp(velocity: .slow) }
+        XCTAssertTrue(browse.waitForExistence(timeout: 10), app.debugDescription)
+        browse.tap()
         XCTAssertTrue(app.cells["gridItem"].firstMatch.waitForExistence(timeout: 10), app.debugDescription)
         snapshot("5-month-grid")
         app.cells["gridItem"].firstMatch.tap()
@@ -153,10 +189,19 @@ final class PhotoChuteUITests: XCTestCase {
         snapshot("7-grid-marked")
 
         // Several at once.
-        app.navigationBars.buttons.element(boundBy: 0).tap()
-        app.segmentedControls.buttons["All"].tap()
+        app.tabBars.buttons["Library"].tap()
         XCTAssertTrue(app.cells["gridItem"].firstMatch.waitForExistence(timeout: 10))
-        snapshot("8-all")
+        let top = app.cells["gridItem"].firstMatch.label
+        app.swipeUp(velocity: .fast)
+        let handle = app.descendants(matching: .any)["scrubber"].firstMatch
+        XCTAssertTrue(handle.exists, "The scroll handle shows while scrolling")
+        snapshot("8-all", after: 0)
+        app.swipeUp()
+        handle.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.5))
+            .press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.02)))
+        snapshot("8-all-top")
+        XCTAssertEqual(app.cells["gridItem"].firstMatch.label, top)
+        XCTAssertTrue(app.cells["gridItem"].firstMatch.isHittable, "Dragging the handle to the top goes there")
         app.buttons["select"].tap()
         app.cells.matching(identifier: "gridItem").element(boundBy: 0).tap()
         app.cells.matching(identifier: "gridItem").element(boundBy: 1).tap()
@@ -166,7 +211,8 @@ final class PhotoChuteUITests: XCTestCase {
     }
 
     func test4AlbumsAndMedia() {
-        app.tabBars.buttons["Albums"].tap()
+        app.tabBars.buttons["Library"].tap()
+        app.segmentedControls.buttons["Albums"].tap()
         XCTAssertTrue(app.buttons["category-videos"].waitForExistence(timeout: 10), app.debugDescription)
         snapshot("9-albums")
         app.buttons["category-videos"].tap()
@@ -174,6 +220,11 @@ final class PhotoChuteUITests: XCTestCase {
         app.cells["gridItem"].firstMatch.tap()
         XCTAssertTrue(app.buttons["Pause"].waitForExistence(timeout: 20), app.debugDescription)
         snapshot("10-video", after: 2)
+        XCUIDevice.shared.orientation = .landscapeLeft
+        snapshot("10-landscape", after: 2)
+        XCTAssertGreaterThan(app.frame.width, app.frame.height, "The viewer turns")
+        XCUIDevice.shared.orientation = .portrait
+        sleep(2)
         app.buttons["Turn sound on"].tap()
         XCTAssertTrue(app.buttons["Mute"].exists)
         app.buttons["Pause"].tap()
@@ -191,11 +242,16 @@ final class PhotoChuteUITests: XCTestCase {
         snapshot("11-deck-video", after: 2)
         photo.swipeLeft()
         XCTAssertTrue(app.buttons["Pause"].waitForExistence(timeout: 20), "The next video plays")
+        XCUIDevice.shared.orientation = .landscapeLeft
+        sleep(2)
+        XCTAssertLessThan(app.frame.width, app.frame.height, "Everything else stays upright")
+        XCUIDevice.shared.orientation = .portrait
         app.buttons["closeDeck"].tap()
     }
 
     func test5LivePhoto() {
-        app.tabBars.buttons["Albums"].tap()
+        app.tabBars.buttons["Library"].tap()
+        app.segmentedControls.buttons["Albums"].tap()
         XCTAssertTrue(app.buttons["category-livePhotos"].waitForExistence(timeout: 10), "No Live Photo was imported")
         app.buttons["category-livePhotos"].tap()
         XCTAssertTrue(app.cells["gridItem"].firstMatch.waitForExistence(timeout: 10))
@@ -221,13 +277,21 @@ final class PhotoChuteUITests: XCTestCase {
         bySize.tap()
         XCTAssertTrue(app.cells["gridItem"].firstMatch.waitForExistence(timeout: 10), app.debugDescription)
         snapshot("13-by-size")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+
+        let chart = app.descendants(matching: .any)["yearChart"].firstMatch
+        for _ in 0..<6 where !(chart.exists && chart.frame.maxY < app.frame.height * 0.8) { app.swipeUp(velocity: .slow) }
+        // The last bar is the most recent year, which always has something in it.
+        chart.coordinate(withNormalizedOffset: CGVector(dx: 0.86, dy: 0.5)).tap()
+        XCTAssertTrue(app.buttons["reviewThese"].waitForExistence(timeout: 10), app.debugDescription)
+        snapshot("13-year")
     }
 
     func test9EmptyingTheChute() {
         openDeck("pick-All items")
         let total = place.total
-        app.buttons["delete"].tap()
-        app.buttons["delete"].tap()
+        app.buttons["queue"].tap()
+        app.buttons["queue"].tap()
         expect(3, chute: 2)
 
         // Tapping looks at a photo. It doesn't put it back.
@@ -241,7 +305,7 @@ final class PhotoChuteUITests: XCTestCase {
         app.buttons["putBack"].firstMatch.tap()
         app.navigationBars["Chute"].buttons["Close"].tap()
         expect(3, chute: 1)
-        app.buttons["delete"].tap()
+        app.buttons["queue"].tap()
         expect(4, chute: 2)
 
         // Refusing the system prompt keeps the chute.

@@ -5,13 +5,15 @@ struct InsightsView: View {
     @ObservedObject var model: GalleryModel
     @State private var measure = Measure.items
 
+    @State private var path: [Scope] = []
+
     private enum Measure: String, CaseIterable { case items = "Items", space = "Space" }
 
     /// White at different strengths, so no colour competes with the chute's orange.
     private let shades: [LibraryStats.Group: Double] = [.videos: 0.95, .photos: 0.6, .livePhotos: 0.38, .screenshots: 0.2]
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     if let stats = model.stats {
@@ -20,7 +22,6 @@ struct InsightsView: View {
                         if !stats.largest.isEmpty { largest(stats) }
                         if stats.largestMonths.count > 1 { heaviestMonths(stats) }
                         if stats.years.count > 1 { years(stats) }
-                        habits(stats)
                         records(stats)
                         cleaned
                     } else {
@@ -43,23 +44,11 @@ struct InsightsView: View {
     private func library(_ stats: LibraryStats) -> some View {
         let groups = LibraryStats.Group.allCases.filter { stats.groups[$0] != nil }
         let hasSizes = stats.totalBytes > 0
-        func share(_ group: LibraryStats.Group) -> Double {
-            hasSizes
-                ? Double(stats.groups[group]?.bytes ?? 0) / Double(stats.totalBytes)
-                : Double(stats.groups[group]?.count ?? 0) / Double(max(1, model.items.count))
-        }
         return card(itemCount(model.items.count), note: hasSizes ? "About \(sizeText(stats.totalBytes))" : nil) {
-            GeometryReader { space in
-                HStack(spacing: 2) {
-                    ForEach(groups) { group in
-                        Rectangle().fill(.white.opacity(shades[group] ?? 0.2))
-                            .frame(width: max(2, (space.size.width - 6) * share(group)))
-                    }
-                }
+            VStack(alignment: .leading, spacing: 6) {
+                split("Items", groups.map { ($0, Double(stats.groups[$0]?.count ?? 0)) })
+                if hasSizes { split("Space", groups.map { ($0, Double(stats.groups[$0]?.bytes ?? 0)) }) }
             }
-            .frame(height: 18)
-            .clipShape(Capsule())
-            .accessibilityHidden(true)
             VStack(spacing: 0) {
                 ForEach(groups) { group in
                     row(group.rawValue, total: stats.groups[group], scope: .category(group.category)) {
@@ -74,19 +63,45 @@ struct InsightsView: View {
         }
     }
 
+    /// One bar, divided by kind.
+    private func split(_ name: String, _ parts: [(group: LibraryStats.Group, value: Double)]) -> some View {
+        let total = max(1, parts.reduce(0) { $0 + $1.value })
+        return HStack(spacing: 10) {
+            Text(name).font(.footnote).foregroundColor(.subdued).frame(width: 44, alignment: .leading)
+            GeometryReader { space in
+                HStack(spacing: 2) {
+                    ForEach(parts, id: \.group) { part in
+                        Rectangle().fill(.white.opacity(shades[part.group] ?? 0.2))
+                            .frame(width: max(2, (space.size.width - 6) * part.value / total))
+                    }
+                }
+            }
+            .frame(height: 16)
+            .clipShape(Capsule())
+        }
+        .accessibilityElement()
+        .accessibilityLabel(name + ": " + parts.map {
+            "\($0.group.rawValue) \(($0.value / total).formatted(.percent.precision(.fractionLength(0))))"
+        }.joined(separator: ", "))
+    }
+
     /// Kinds of items that are usually worth a look. Each one opens as a grid that can be reviewed.
     @ViewBuilder private func places(_ stats: LibraryStats) -> some View {
-        if stats.series.count + stats.oldScreenshots.count > 0 {
+        let all: [(scope: Scope, title: String, icon: String)] = [
+            (.quickSeries, "Taken seconds apart", "square.stack.3d.up"),
+            (.oldScreenshots, "Screenshots over a year old", "camera.viewfinder"),
+            (.shortVideos, "Videos under 3 seconds", "timer"),
+            (.category(.screenRecordings), "Screen recordings", "record.circle"),
+            (.largeVideos, "Videos over 100 MB", "video"),
+        ]
+        // Large videos can only be listed once every size has been read.
+        let found = all.filter { stats.targets[$0.scope] != nil && ($0.scope != .largeVideos || model.measured == nil) }
+        if !found.isEmpty {
             card("Good places to start", note: nil) {
                 VStack(spacing: 0) {
-                    if stats.series.count > 0 {
-                        row("Taken seconds apart", total: stats.series, scope: .quickSeries) {
-                            Image(systemName: "square.stack.3d.up").frame(width: 28)
-                        }
-                    }
-                    if stats.oldScreenshots.count > 0 {
-                        row("Screenshots over a year old", total: stats.oldScreenshots, scope: .oldScreenshots) {
-                            Image(systemName: "camera.viewfinder").frame(width: 28)
+                    ForEach(found, id: \.scope) { place in
+                        row(place.title, total: stats.targets[place.scope], scope: place.scope) {
+                            Image(systemName: place.icon).frame(width: 28)
                         }
                     }
                 }
@@ -109,7 +124,7 @@ struct InsightsView: View {
                 NavigationLink(value: Scope.largest) {
                     Text("See all by size").font(.headline).foregroundColor(.white)
                         .frame(maxWidth: .infinity, minHeight: 46)
-                        .background(.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .background(.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
                 .accessibilityIdentifier("allBySize")
             }
@@ -164,7 +179,7 @@ struct InsightsView: View {
         }
         let top = stats.years.max { value($0) < value($1) }?.year
         let title = top.map { measure == .items ? "\(String($0)) was your busiest year" : "\(String($0)) takes the most space" }
-        return card(title ?? "", note: measure == .items ? "Photos and videos per year" : "File size per year") {
+        return card(title ?? "", note: "Tap a year to open it") {
             Picker("Show", selection: $measure) {
                 ForEach(Measure.allCases, id: \.self) { Text($0.rawValue) }
             }
@@ -175,6 +190,19 @@ struct InsightsView: View {
                     .cornerRadius(4)
             }
             .chartXAxis { labels(stats.years.map { String($0.year) }) }
+            .chartOverlay { chart in
+                GeometryReader { space in
+                    // The whole height counts, because a bar can be a few points tall.
+                    Rectangle().fill(.clear).contentShape(Rectangle()).onTapGesture { point in
+                        let x = point.x - space[chart.plotAreaFrame].origin.x
+                        if let name = chart.value(atX: x, as: String.self), let year = Int(name),
+                           stats.years.contains(where: { $0.year == year && $0.total.count > 0 }) {
+                            path.append(.year(year))
+                        }
+                    }
+                }
+                .accessibilityIdentifier("yearChart")
+            }
             .chartYAxis {
                 AxisMarks(values: .automatic(desiredCount: 3)) { mark in
                     AxisGridLine().foregroundStyle(.white.opacity(0.1))
@@ -198,68 +226,31 @@ struct InsightsView: View {
         }
     }
 
-    @ViewBuilder private func habits(_ stats: LibraryStats) -> some View {
-        if let hour = Self.top(stats.hours), let weekday = Self.top(stats.weekdays) {
-            let calendar = Calendar.current
-            let days = (0..<7).map { ($0 + calendar.firstWeekday - 1) % 7 }
-            card("You take the most around \(Self.hourName(hour))", note: "By hour of the day") {
-                bars((0..<24).map { (Self.hourName($0), stats.hours[$0], $0 == hour) })
-                Text("\(calendar.standaloneWeekdaySymbols[weekday]) is your busiest day of the week")
-                    .font(.headline).padding(.top, 6)
-                bars(days.map { (calendar.shortStandaloneWeekdaySymbols[$0], stats.weekdays[$0], $0 == weekday) })
+    @ViewBuilder private func records(_ stats: LibraryStats) -> some View {
+        if stats.busiestDay != nil || stats.longestVideo != nil {
+            card("Worth a look", note: nil) {
+                VStack(spacing: 0) {
+                    if let busiest = stats.busiestDay {
+                        NavigationLink(value: Scope.day(busiest.month, busiest.day)) {
+                            fact("Busiest day", "\(busiest.month.dayText(busiest.day)), \(itemCount(busiest.count))")
+                        }
+                    }
+                    if let longest = stats.longestVideo, let item = model.item(longest.id) {
+                        Button { Viewer.open([item.id], at: item.id, model: model) } label: {
+                            fact("Longest video", durationText(longest.duration))
+                        }
+                    }
+                }
             }
         }
     }
 
-    private func bars(_ values: [(name: String, count: Int, isTop: Bool)]) -> some View {
-        Chart(values, id: \.name) { value in
-            BarMark(x: .value("When", value.name), y: .value("Items", value.count))
-                .foregroundStyle(.white.opacity(value.isTop ? 0.95 : 0.4))
-                .cornerRadius(3)
-        }
-        .chartXAxis { labels(values.map(\.name)) }
-        .chartYAxis(.hidden)
-        .frame(height: 110)
-    }
-
-    private static func top(_ counts: [Int]) -> Int? {
-        counts.indices.max { counts[$0] < counts[$1] }.flatMap { counts[$0] > 0 ? $0 : nil }
-    }
-
-    private static func hourName(_ hour: Int) -> String {
-        let date = Calendar.current.date(bySettingHour: hour, minute: 0, second: 0, of: Date()) ?? Date()
-        return date.formatted(.dateTime.hour())
-    }
-
-    private func records(_ stats: LibraryStats) -> some View {
-        card("Your library in numbers", note: nil) {
-            VStack(spacing: 0) {
-                if let first = stats.oldest, let item = model.item(first.id) {
-                    Button { Viewer.open([item.id], at: item.id, model: model) } label: { fact("First photo or video", item.day, opens: true) }
-                }
-                if let busiest = stats.busiestDay {
-                    NavigationLink(value: Scope.month(busiest.month)) {
-                        fact("Busiest day", "\(busiest.month.dayText(busiest.day)), \(itemCount(busiest.count))", opens: true)
-                    }
-                }
-                if let longest = stats.longestVideo, let item = model.item(longest.id) {
-                    Button { Viewer.open([item.id], at: item.id, model: model) } label: {
-                        fact("Longest video", durationText(longest.duration), opens: true)
-                    }
-                    fact("All videos together", durationText(stats.videoSeconds))
-                }
-                fact("Average per active month", itemCount(stats.perActiveMonth))
-                fact("Favourites", stats.favourites.formatted())
-            }
-        }
-    }
-
-    private func fact(_ name: String, _ value: String, opens: Bool = false) -> some View {
+    private func fact(_ name: String, _ value: String) -> some View {
         HStack(spacing: 10) {
             Text(name).foregroundColor(.subdued)
             Spacer()
             Text(value).monospacedDigit().multilineTextAlignment(.trailing)
-            if opens { Image(systemName: "chevron.right").font(.footnote.bold()).foregroundColor(.subdued) }
+            Image(systemName: "chevron.right").font(.footnote.bold()).foregroundColor(.subdued)
         }
         .font(.subheadline)
         .foregroundColor(.white)

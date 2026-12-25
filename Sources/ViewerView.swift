@@ -22,7 +22,11 @@ enum Viewer {
             hasTransition = true
         }
         state.needsOwnDrag = !hasTransition
-        state.close = { [weak host] in host?.dismiss(animated: true) }
+        state.close = { [weak host] in
+            AppDelegate.allowLandscape(false)
+            host?.dismiss(animated: true)
+        }
+        AppDelegate.allowLandscape(true)
         front.present(host, animated: true)
     }
 }
@@ -92,6 +96,7 @@ struct ViewerView: View {
         .onChange(of: showsMonth) { state.media.pause($0, for: .covered) }
         .onChange(of: scenePhase) { state.media.pause($0 != .active, for: .background) }
         .onDisappear {
+            AppDelegate.allowLandscape(false)
             state.media.stop()
             onClose(state.id)
         }
@@ -140,6 +145,9 @@ struct ViewerView: View {
         let isFavourite = model.isFavourite(item)
         let isQueued = model.isQueued(item.id)
         return VStack(spacing: 8) {
+            if item.info.isBurst || item.info.isScreenCapture || item.info.isPanorama {
+                FactPills(model: model, item: item)
+            }
             MediaBar(media: state.media)
             HStack {
                 ShareButton(items: { [item] }) { icon("square.and.arrow.up") }
@@ -158,9 +166,9 @@ struct ViewerView: View {
                     Haptics.tick()
                     model.setQueued(!isQueued, for: [item])
                 } label: {
-                    Label(isQueued ? "In chute" : "Delete", systemImage: isQueued ? "tray.full.fill" : "tray.and.arrow.down.fill")
+                    Label(isQueued ? "In chute" : "Chute", systemImage: isQueued ? "tray.full.fill" : "tray.and.arrow.down.fill")
                         .font(.subheadline.weight(.semibold))
-                        .foregroundColor(isQueued ? .black : .queued)
+                        .foregroundColor(isQueued ? .canvas : .queued)
                         .padding(.horizontal, 16)
                         .frame(minHeight: 44)
                         .background(isQueued ? Color.queued : Color.white.opacity(0.14), in: Capsule())

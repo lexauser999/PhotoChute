@@ -77,6 +77,10 @@ final class GridController: UICollectionViewController, UICollectionViewDataSour
         collectionView.register(
             GridHeader.self, forSupplementaryViewOfKind: UICollectionView.elementKindSectionHeader,
             withReuseIdentifier: "header")
+        let scrub = UIPanGestureRecognizer(target: self, action: #selector(scrubbed))
+        scrubber.addGestureRecognizer(scrub)
+        collectionView.panGestureRecognizer.require(toFail: scrub)
+        collectionView.addSubview(scrubber)
         collectionView.addGestureRecognizer(UIPinchGestureRecognizer(target: self, action: #selector(pinched)))
     }
 
@@ -134,7 +138,7 @@ final class GridController: UICollectionViewController, UICollectionViewDataSour
     private func mark(_ cell: GridCell?, _ item: Item) {
         let isSmall = columns > 5
         var note: String?
-        if scope == .largest {
+        if scope == .largest || scope == .largeVideos {
             note = model.sizes[item.id].map(sizeText)
         } else if item.info.kind == .video {
             note = durationText(item.info.duration)
@@ -190,6 +194,68 @@ final class GridController: UICollectionViewController, UICollectionViewDataSour
         Thumbnails.manager.stopCachingImages(
             for: paths.compactMap { item(at: $0)?.asset }, targetSize: pixels, contentMode: .aspectFill,
             options: Thumbnails.options)
+    }
+
+    // MARK: Scroll handle
+
+    private let scrubber = Scrubber()
+    private var hideTask: Task<Void, Never>?
+
+    /// How far the handle and the content can move.
+    private var track: (handle: CGFloat, start: CGFloat, content: CGFloat) {
+        let insets = collectionView.adjustedContentInset
+        let visible = collectionView.bounds.height - insets.top - insets.bottom
+        return (visible - Scrubber.height, -insets.top,
+                collectionView.contentSize.height + insets.top + insets.bottom - collectionView.bounds.height)
+    }
+
+    override func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        // Only where scrolling takes long, and where a month says something about the place.
+        guard sections.count > 1, track.content > scrollView.bounds.height / 2, track.handle > 0 else {
+            scrubber.alpha = 0
+            return
+        }
+        let offset = scrollView.contentOffset.y
+        let share = max(0, min(1, (offset - track.start) / track.content))
+        scrubber.frame = CGRect(
+            x: scrollView.bounds.width - Scrubber.width, y: offset - track.start + share * track.handle,
+            width: Scrubber.width, height: Scrubber.height)
+        if scrollView.isTracking || scrollView.isDecelerating || scrubber.isActive { showScrubber() }
+    }
+
+    private func showScrubber() {
+        scrubber.alpha = 1
+        // Touches follow the order of the views, and new cells are added on top.
+        collectionView.bringSubviewToFront(scrubber)
+        hideTask?.cancel()
+        hideTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            guard !Task.isCancelled, let self, !self.scrubber.isActive else { return }
+            UIView.animate(withDuration: 0.3) { self.scrubber.alpha = 0 }
+        }
+    }
+
+    @objc private func scrubbed(_ pan: UIPanGestureRecognizer) {
+        switch pan.state {
+        case .began, .changed:
+            if pan.state == .began {
+                collectionView.setContentOffset(collectionView.contentOffset, animated: false)
+                scrubber.isActive = true
+            }
+            guard track.handle > 0 else { return }
+            let moved = pan.translation(in: view.window).y / track.handle * track.content
+            pan.setTranslation(.zero, in: view.window)
+            collectionView.contentOffset.y = max(
+                track.start, min(track.start + track.content, collectionView.contentOffset.y + moved))
+            if let month = collectionView.indexPathsForVisibleItems.min().flatMap({ sections[$0.section].month }) {
+                if let old = scrubber.month, old.year != month.year { Haptics.tick() }
+                scrubber.month = month
+            }
+        default:
+            scrubber.isActive = false
+            scrubber.month = nil
+            showScrubber()
+        }
     }
 
     // MARK: Density
@@ -308,6 +374,51 @@ final class GridController: UICollectionViewController, UICollectionViewDataSour
                 ) { _ in model.setQueued(!isQueued, for: [item]) },
             ])
         }
+    }
+}
+
+/// A handle at the right edge, with the month beside it while it is held.
+final class Scrubber: UIView {
+    static let width: CGFloat = 44
+    static let height: CGFloat = 60
+
+    var isActive = false
+    var month: Month? {
+        didSet {
+            bubble.isHidden = month == nil
+            bubble.text = month?.title
+            setNeedsLayout()
+        }
+    }
+
+    private let handle = UIView()
+    private let bubble = UILabel()
+
+    init() {
+        super.init(frame: .zero)
+        alpha = 0
+        layer.zPosition = 1000
+        handle.backgroundColor = UIColor(white: 1, alpha: 0.85)
+        handle.layer.cornerRadius = 3
+        bubble.font = .preferredFont(forTextStyle: .headline)
+        bubble.textColor = .canvas
+        bubble.backgroundColor = .white
+        bubble.textAlignment = .center
+        bubble.clipsToBounds = true
+        bubble.isHidden = true
+        addSubview(handle)
+        addSubview(bubble)
+        accessibilityIdentifier = "scrubber"
+    }
+
+    required init?(coder: NSCoder) { fatalError("Not used from a storyboard") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        handle.frame = CGRect(x: bounds.width - 12, y: 4, width: 6, height: bounds.height - 8)
+        let size = CGSize(width: bubble.intrinsicContentSize.width + 32, height: 44)
+        bubble.frame = CGRect(x: -size.width - 8, y: (bounds.height - size.height) / 2, width: size.width, height: size.height)
+        bubble.layer.cornerRadius = size.height / 2
     }
 }
 

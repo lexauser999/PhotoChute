@@ -40,19 +40,12 @@ struct LibraryStats {
     private(set) var groups: [Group: Total] = [:]
     private(set) var years: [Year] = []
     private(set) var months: [Month: Total] = [:]
-    /// Items per hour of the day, 0 to 23.
-    private(set) var hours = Array(repeating: 0, count: 24)
-    /// Items per weekday, Sunday first.
-    private(set) var weekdays = Array(repeating: 0, count: 7)
     /// Largest first.
     private(set) var largest: [String] = []
-    private(set) var series = Total()
-    private(set) var oldScreenshots = Total()
+    /// Sets that are usually worth a look.
+    private(set) var targets: [Scope: Total] = [:]
     private(set) var busiestDay: (month: Month, day: Int, count: Int)?
-    private(set) var oldest: MediaInfo?
     private(set) var longestVideo: MediaInfo?
-    private(set) var favourites = 0
-    private(set) var videoSeconds = 0.0
 
     var totalBytes: Int64 { groups.values.reduce(0) { $0 + $1.bytes } }
 
@@ -63,14 +56,7 @@ struct LibraryStats {
             .sorted { ($0.1.bytes, $0.0) > ($1.1.bytes, $1.0) }
     }
 
-    /// Averaged over months in which anything was taken.
-    var perActiveMonth: Int {
-        let dated = months.filter { $0.key != .undated }
-        guard !dated.isEmpty else { return 0 }
-        return Int((Double(dated.values.reduce(0) { $0 + $1.count }) / Double(dated.count)).rounded())
-    }
-
-    init(_ infos: [MediaInfo], sizes: [String: Int64], series ids: Set<String> = [], now: Date = Date()) {
+    init(_ infos: [MediaInfo], sizes: [String: Int64], series: Set<String> = [], now: Date = Date()) {
         struct Day: Hashable { let month: Month, day: Int }
         var perYear: [Int: Total] = [:]
         var perDay: [Day: Int] = [:]
@@ -78,19 +64,15 @@ struct LibraryStats {
             let size = sizes[info.id]
             groups[Group(info), default: Total()].add(size)
             months[info.month, default: Total()].add(size)
-            if ids.contains(info.id) { series.add(size) }
-            if Screenshots.isOld(info, now: now) { oldScreenshots.add(size) }
-            if info.isFavourite { favourites += 1 }
+            if series.contains(info.id) { targets[.quickSeries, default: Total()].add(size) }
+            for scope in Target.scopes(of: info, now: now) { targets[scope, default: Total()].add(size) }
+            if info.kind == .video, size ?? 0 >= Target.largeVideo { targets[.largeVideos, default: Total()].add(size) }
             if info.kind == .video {
-                videoSeconds += info.duration
                 if info.duration > longestVideo?.duration ?? 0 { longestVideo = info }
             }
-            guard let date = info.date else { continue }
+            guard info.date != nil else { continue }
             perYear[info.month.year, default: Total()].add(size)
             perDay[Day(month: info.month, day: info.day), default: 0] += 1
-            if hours.indices.contains(info.hour) { hours[info.hour] += 1 }
-            if weekdays.indices.contains(info.weekday - 1) { weekdays[info.weekday - 1] += 1 }
-            if date < oldest?.date ?? .distantFuture { oldest = info }
         }
         largest = Array(infos.filter { sizes[$0.id] != nil }.sorted { sizes[$0.id]! > sizes[$1.id]! }.prefix(5)).map(\.id)
         if let first = perYear.keys.min(), let last = perYear.keys.max() {
@@ -103,11 +85,23 @@ struct LibraryStats {
     }
 }
 
-/// Screenshots tend to be useful for days, not years.
-enum Screenshots {
-    static func isOld(_ info: MediaInfo, now: Date) -> Bool {
-        guard info.isScreenCapture, info.kind != .video, let date = info.date else { return false }
-        return now.timeIntervalSince(date) > 365 * 86_400
+/// Simple rules for finding what is probably not worth keeping.
+enum Target {
+    static let shortVideo = 3.0
+    static let largeVideo: Int64 = 100_000_000
+    /// Screenshots tend to be useful for days, not years.
+    static let oldAge: TimeInterval = 365 * 86_400
+
+    /// Everything that can be told without knowing the file size.
+    static func scopes(of info: MediaInfo, now: Date) -> [Scope] {
+        if info.kind == .video {
+            var scopes: [Scope] = []
+            if info.duration < shortVideo { scopes.append(.shortVideos) }
+            if info.isScreenCapture { scopes.append(.category(.screenRecordings)) }
+            return scopes
+        }
+        guard info.isScreenCapture, let date = info.date, now.timeIntervalSince(date) > oldAge else { return [] }
+        return [.oldScreenshots]
     }
 }
 

@@ -13,5 +13,7 @@ struct Month: Hashable, Comparable {
         self.month = month
     }
 
+    var key: String { "\(year)-\(month)" }
+
     static func < (a: Month, b: Month) -> Bool { (a.year, a.month) < (b.year, b.month) }
 }

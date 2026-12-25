@@ -10,6 +10,8 @@ final class GalleryModel: NSObject, ObservableObject {
         let month: Month
         let total: Int
         let cover: PHAsset?
+        /// How many items lie before the place reached. Zero if the month wasn't started.
+        let reached: Int
         var id: Month { month }
     }
 
@@ -59,8 +61,8 @@ final class GalleryModel: NSObject, ObservableObject {
     }
 
     func isQueued(_ id: String) -> Bool { state.isQueued(id) }
-    /// Photos taken within seconds of each other.
-    var series: [String] { contents.series }
+    /// How many items one of the clean-up sets has.
+    func targetCount(_ scope: Scope) -> Int { contents.targets[scope]?.count ?? 0 }
     func isFavourite(_ item: Item) -> Bool { favourites[item.id] ?? item.info.isFavourite }
     func summary(of category: Category) -> PhotoLibrary.Summary? { contents.categories[category] }
 
@@ -68,8 +70,13 @@ final class GalleryModel: NSObject, ObservableObject {
     var months: [MonthSummary] {
         contents.months.keys.sorted(by: >).map { month in
             let summary = contents.months[month]
-            return MonthSummary(month: month, total: summary?.count ?? 0, cover: summary?.cover)
+            return MonthSummary(month: month, total: summary?.count ?? 0, cover: summary?.cover, reached: reached(in: month))
         }
+    }
+
+    private func reached(in month: Month) -> Int {
+        guard let place = state.places[month.key], let dates = contents.months[month]?.dates else { return 0 }
+        return dates.filter { $0 <= place }.count
     }
 
     /// The next older month.
@@ -83,10 +90,12 @@ final class GalleryModel: NSObject, ObservableObject {
             return items.filter { $0.info.kind == .video }.sorted { $0.info.duration > $1.info.duration }
         case .largest:
             return items.filter { sizes[$0.id] != nil }.sorted { sizes[$0.id]! > sizes[$1.id]! }
-        case .quickSeries: return contents.series.compactMap { item($0) }
-        case .oldScreenshots:
-            let now = Date()
-            return items.filter { Screenshots.isOld($0.info, now: now) }
+        case .quickSeries, .oldScreenshots, .shortVideos: return (contents.targets[scope] ?? []).compactMap { item($0) }
+        case .largeVideos:
+            return items(in: .largest).filter { $0.info.kind == .video && sizes[$0.id]! >= Target.largeVideo }
+        case .year(let year): return items.filter { $0.info.month.year == year }
+        case .day(let month, let day):
+            return items.filter { $0.info.month == month && $0.info.day == day }.reversed()
         // From the first day of the month to the last.
         case .month(let month): return items.filter { $0.info.month == month }.reversed()
         case .category(let category):
@@ -135,8 +144,33 @@ final class GalleryModel: NSObject, ObservableObject {
     // MARK: Reviewing
 
     /// Starts at the beginning of the scope, or at one item.
-    func review(_ scope: Scope, from first: String? = nil) {
-        deck = Deck(scope: scope, ids: items(in: scope).map(\.id), from: first, isQueued: state.isQueued)
+    func review(_ scope: Scope, isReversed: Bool = false, from first: String? = nil) {
+        deck = Deck(
+            scope: scope, ids: items(in: scope).map(\.id), isReversed: isReversed, from: first, isQueued: state.isQueued)
+    }
+
+    /// The first item after the place reached in this month, if it was started, not finished,
+    /// and that is further than where the deck is now.
+    var resumePoint: (id: String, number: Int)? {
+        guard let deck, !deck.isReversed, case .month(let month) = deck.scope,
+              let place = state.places[month.key] else { return nil }
+        let index = deck.ids[deck.position...].firstIndex { id in
+            (item(id)?.info.date ?? .distantPast) > place && !state.isQueued(id)
+        }
+        return index.flatMap { $0 > deck.position ? (deck.ids[$0], $0 + 1) : nil }
+    }
+
+    func startOver() {
+        guard let deck else { return }
+        if case .month(let month) = deck.scope {
+            state.setPlace(nil, in: month)
+            save()
+        }
+        review(deck.scope, isReversed: deck.isReversed)
+    }
+
+    func reverseDeck() {
+        if let deck { review(deck.scope, isReversed: !deck.isReversed) }
     }
 
     func jump(to id: String) { deck?.jump(to: id) }
@@ -152,16 +186,44 @@ final class GalleryModel: NSObject, ObservableObject {
     func swipe(_ decision: Decision, _ item: Item) -> Bool {
         guard deck?.current == item.id else { return false }
         if decision == .chute, !canDelete(item) { return false }
-        setQueued(decision == .chute, item)
-        deck?.advance(isQueued: state.isQueued)
+        decide(decision == .chute, item)
         return true
     }
 
-    /// Steps back to the previous item and takes it out of the chute. Returns the one before it.
+    /// Queues or keeps the current item, remembers how to undo that, and moves on.
+    private func decide(_ isQueued: Bool, _ item: Item) {
+        guard let deck else { return }
+        let wasQueued = state.isQueued(item.id)
+        var place: Date?
+        setQueued(isQueued, item)
+        // Only a month read from its first day has a place that means "everything before this".
+        if case .month(let month) = deck.scope, !deck.isReversed {
+            place = state.places[month.key]
+            let reached = place ?? .distantPast
+            if let date = item.info.date, deck.followsOn(isDone: { id in
+                state.isQueued(id) || (self.item(id)?.info.date).map { $0 <= reached } ?? true
+            }) {
+                state.reach(date, in: month)
+                save()
+            }
+        }
+        self.deck?.advance(wasQueued: wasQueued, place: place, isQueued: state.isQueued)
+    }
+
+    /// Steps back to look. The chute stays as it is. Returns the item before that one.
     func goBack() -> Item? {
-        guard let previous = deck?.previous, !submitted.contains(previous) else { return nil }
         deck?.goBack()
-        if let item = item(previous) { setQueued(false, item) }
+        return item(deck?.previous)
+    }
+
+    /// Takes back the last decision and returns to its item.
+    func undo() -> Item? {
+        guard let last = deck?.actions.last, !submitted.contains(last.id), let action = deck?.undo() else { return nil }
+        if let item = item(action.id) { setQueued(action.wasQueued, item) }
+        if let deck, case .month(let month) = deck.scope, !deck.isReversed {
+            state.setPlace(action.place, in: month)
+            save()
+        }
         return item(deck?.previous)
     }
 
@@ -169,8 +231,7 @@ final class GalleryModel: NSObject, ObservableObject {
     func setQueued(_ isQueued: Bool, for items: [Item]) {
         for item in items where !submitted.contains(item.id) && state.isQueued(item.id) != isQueued {
             if isQueued, !canDelete(item) { return }
-            setQueued(isQueued, item)
-            if isQueued, deck?.current == item.id { deck?.advance(isQueued: state.isQueued) }
+            if isQueued, deck?.current == item.id { decide(true, item) } else { setQueued(isQueued, item) }
         }
     }
 
@@ -211,12 +272,11 @@ final class GalleryModel: NSObject, ObservableObject {
         guard !isEmptying, !chute.isEmpty else { return }
         // One item that can't be deleted would make the whole batch fail.
         let batch = chute.filter { $0.asset.canPerform(.delete) }
-        let ids = batch.map(\.id)
-        let blocked = chute.count - ids.count
-        guard !ids.isEmpty else { return Presenter.alert("iOS doesn't allow these items to be deleted.") }
+        let blocked = chute.count - batch.count
+        guard !batch.isEmpty else { return Presenter.alert("iOS doesn't allow these items to be deleted.") }
 
         isEmptying = true
-        submitted = Set(ids)
+        submitted = Set(batch.map(\.id))
         saveNow()
         // Without this, a request that iOS never answers would lock the chute.
         let slowTimer = Task {
@@ -230,7 +290,9 @@ final class GalleryModel: NSObject, ObservableObject {
             submitted = []
         }
 
-        let bytes = await SizeIndex.shared.sizes(of: batch.map(\.asset)).values.reduce(0, +)
+        let assets = await PhotoLibrary.withHiddenFrames(batch.map(\.asset)).filter { $0.canPerform(.delete) }
+        let ids = Array(Set(assets.map(\.localIdentifier)))
+        let bytes = await SizeIndex.shared.sizes(of: assets).values.reduce(0, +)
         do {
             try await PhotoLibrary.delete(ids)
         } catch {
@@ -327,7 +389,7 @@ final class GalleryModel: NSObject, ObservableObject {
     /// Counts appear at once. Sizes take longer and fill in as they are read.
     func measure() async {
         let infos = items.map(\.info)
-        let series = Set(contents.series)
+        let series = Set(contents.targets[.quickSeries] ?? [])
         // The longest videos hold the most, so they are measured first.
         let assets = items.sorted { $0.info.duration > $1.info.duration }.map(\.asset)
         if stats == nil { stats = await Self.stats(infos, sizes, series) }

@@ -26,6 +26,8 @@ actor SizeIndex {
             if index % 250 == 249 {
                 if Task.isCancelled { break }
                 if index % 2000 == 1999 { progress?(index, sizes) }
+                // Kept as it goes, so an interrupted scan of a large library can resume.
+                if found, index % 5000 == 4999 { store() }
                 await Task.yield()
             }
             let id = asset.localIdentifier

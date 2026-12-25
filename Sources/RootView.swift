@@ -29,7 +29,6 @@ struct RootView: View {
         TabView {
             ReviewView(model: model).tabItem { Label("Review", systemImage: "rectangle.stack") }
             LibraryView(model: model).tabItem { Label("Library", systemImage: "photo.on.rectangle") }
-            AlbumsView(model: model).tabItem { Label("Albums", systemImage: "square.grid.2x2") }
             InsightsView(model: model).tabItem { Label("Insights", systemImage: "chart.bar") }
         }
         .tint(.white)

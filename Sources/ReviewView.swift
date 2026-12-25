@@ -47,7 +47,7 @@ struct ReviewView: View {
                         VStack(alignment: .leading, spacing: 6) {
                             Text("Latest").font(.subheadline.weight(.semibold)).opacity(0.85)
                             Text(month.month.title).font(.title.bold())
-                            Text(itemCount(month.total)).font(.subheadline.monospacedDigit())
+                            Text(progress(month)).font(.subheadline.monospacedDigit())
                         }
                         Spacer()
                         Image(systemName: "play.fill")
@@ -67,17 +67,21 @@ struct ReviewView: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 12) {
                 pick(.category(.onThisDay), icon: "calendar", summary: model.summary(of: .onThisDay))
-                pick(.category(.screenshots), icon: "camera.viewfinder", summary: model.summary(of: .screenshots))
+                target(.quickSeries, icon: "square.stack.3d.up")
+                target(.oldScreenshots, icon: "camera.viewfinder")
                 pick(.longestVideos, icon: "video", summary: model.summary(of: .videos))
-                if !model.series.isEmpty {
-                    pick(.quickSeries, icon: "square.stack.3d.up", summary: nil, count: model.series.count)
-                }
+                target(.shortVideos, icon: "timer")
                 pick(.random, icon: "shuffle", summary: nil)
                 pick(.all, icon: "photo.stack", summary: nil)
             }
             .padding(.horizontal, 16)
         }
         .padding(.horizontal, -16)
+    }
+
+    @ViewBuilder private func target(_ scope: Scope, icon: String) -> some View {
+        let count = model.targetCount(scope)
+        if count > 0 { pick(scope, icon: icon, summary: nil, count: count) }
     }
 
     /// Hidden when there is nothing in it. Random and All are always offered.
@@ -115,10 +119,17 @@ struct ReviewView: View {
                 HStack(spacing: 14) {
                     ThumbnailView(asset: item.cover, pixels: 200)
                         .frame(width: 60, height: 60)
-                        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     VStack(alignment: .leading, spacing: 6) {
                         Text(item.month.name).font(.headline)
-                        Text(itemCount(item.total)).font(.subheadline.monospacedDigit()).foregroundColor(.subdued)
+                        HStack(spacing: 5) {
+                            if item.reached >= item.total, item.reached > 0 {
+                                Image(systemName: "checkmark.circle.fill").foregroundColor(.kept)
+                                    .accessibilityLabel("Finished")
+                            }
+                            Text(progress(item)).monospacedDigit().foregroundColor(.subdued)
+                        }
+                        .font(.subheadline)
                     }
                     Spacer(minLength: 0)
                 }
@@ -134,6 +145,11 @@ struct ReviewView: View {
         }
         .padding(10)
         .background(Color.surface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+    }
+
+    private func progress(_ month: GalleryModel.MonthSummary) -> String {
+        month.reached > 0 && month.reached < month.total
+            ? "\(month.reached.formatted()) of \(month.total.formatted())" : itemCount(month.total)
     }
 
     private var limited: some View {
