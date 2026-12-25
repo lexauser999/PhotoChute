@@ -95,6 +95,7 @@ final class GridController: UICollectionViewController, UICollectionViewDataSour
         let isSame = new.count == items.count && zip(new, items).allSatisfy { $0.id == $1.id }
         items = new
         if isSame { return refreshMarks() }
+        let chosen = selectedIDs
         sections = []
         if hasMonths {
             var start = 0
@@ -107,6 +108,7 @@ final class GridController: UICollectionViewController, UICollectionViewDataSour
         }
         layout.headerReferenceSize = CGSize(width: 0, height: hasMonths ? 48 : 0)
         collectionView.reloadData()
+        select(chosen)
     }
 
     private func refreshMarks() {
@@ -187,7 +189,9 @@ final class GridController: UICollectionViewController, UICollectionViewDataSour
             if let anchor { self.collectionView.scrollToItem(at: anchor, at: .centeredVertically, animated: false) }
         }
         // Sharper or lighter images for the new size.
+        let chosen = selectedIDs
         collectionView.reloadItems(at: collectionView.indexPathsForVisibleItems)
+        select(chosen)
     }
 
     // MARK: Opening and selecting
@@ -216,8 +220,19 @@ final class GridController: UICollectionViewController, UICollectionViewDataSour
         }
     }
 
+    /// Kept up to date by every tap, because reloading the grid clears its own selection.
+    private var selectedIDs: Set<String> = []
+
     private func reportSelection() {
-        onSelect(Set((collectionView.indexPathsForSelectedItems ?? []).compactMap { item(at: $0)?.id }))
+        selectedIDs = Set((collectionView.indexPathsForSelectedItems ?? []).compactMap { item(at: $0)?.id })
+        onSelect(selectedIDs)
+    }
+
+    private func select(_ ids: Set<String>) {
+        guard isEditing, !ids.isEmpty else { return }
+        for id in ids {
+            if let path = path(of: id) { collectionView.selectItem(at: path, animated: false, scrollPosition: []) }
+        }
     }
 
     func setSelecting(_ isSelecting: Bool) {
@@ -225,6 +240,7 @@ final class GridController: UICollectionViewController, UICollectionViewDataSour
         isEditing = isSelecting
         collectionView.isEditing = isSelecting
         if !isSelecting {
+            selectedIDs = []
             for path in collectionView.indexPathsForSelectedItems ?? [] {
                 collectionView.deselectItem(at: path, animated: false)
             }
