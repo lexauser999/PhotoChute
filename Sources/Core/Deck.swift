@@ -26,7 +26,12 @@ struct Deck {
     /// The current item and the ones that follow it.
     func upcoming(_ count: Int, isQueued: Test) -> [String] {
         guard let current else { return [] }
-        return [current] + ids[(position + 1)...].lazy.filter { !isQueued($0) }.prefix(count - 1)
+        var found = [current]
+        for id in ids[(position + 1)...] {
+            if found.count >= count { break }
+            if !isQueued(id) { found.append(id) }
+        }
+        return found
     }
 
     mutating func advance(isQueued: Test) {
