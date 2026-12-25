@@ -9,6 +9,9 @@ on:
 permissions:
   contents: read
 
+env:
+  HOMEBREW_NO_AUTO_UPDATE: "1"
+
 concurrency:
   group: build-${{ github.ref }}
   cancel-in-progress: true
@@ -53,3 +56,48 @@ jobs:
           name: PhotoChute-ipa
           path: dist/PhotoChute.ipa
           if-no-files-found: error
+
+  # Runs alongside the build, so the IPA doesn't wait for the simulator.
+  test:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Start simulator
+        run: |
+          UDID=$(xcrun simctl list devices available -j | jq -r '[.devices | to_entries[] | select(.key | contains("iOS")) | .value[] | select(.name | startswith("iPhone"))] | last | .udid')
+          test -n "$UDID" && test "$UDID" != null
+          echo "UDID=$UDID" >> "$GITHUB_ENV"
+          xcrun simctl boot "$UDID"
+
+      - name: Unit tests
+        run: swift test
+
+      - name: Generate Xcode project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
+      - name: UI test
+        run: |
+          xcrun simctl bootstatus "$UDID"
+          xcodebuild test \
+            -project PhotoChute.xcodeproj \
+            -scheme PhotoChute \
+            -destination "id=$UDID" \
+            -derivedDataPath build/sim \
+            -resultBundlePath build/ui.xcresult
+
+      - name: Export screenshots
+        if: always()
+        run: |
+          test -d build/ui.xcresult || exit 0
+          xcrun xcresulttool export attachments --path build/ui.xcresult --output-path build/screenshots
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: ui-screenshots
+          path: build/screenshots
+          if-no-files-found: ignore

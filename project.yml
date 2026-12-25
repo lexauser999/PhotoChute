@@ -18,6 +18,8 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.photochute.app
         TARGETED_DEVICE_FAMILY: "1"
         ENABLE_PREVIEWS: "NO"
+    scheme:
+      testTargets: [PhotoChuteUITests]
     info:
       path: build/PhotoChute-Info.plist
       properties:
@@ -28,3 +30,13 @@ targets:
         UILaunchScreen: {}
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         NSPhotoLibraryUsageDescription: PhotoChute shows your photos one at a time and deletes the ones you put in the chute, only when you empty it.
+  PhotoChuteUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies:
+      - target: PhotoChute
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.photochute.app.uitests
+        GENERATE_INFOPLIST_FILE: "YES"
