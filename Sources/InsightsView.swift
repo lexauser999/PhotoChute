@@ -191,7 +191,7 @@ struct InsightsView: View {
 
     /// Few enough that they don't overlap.
     private func labels(_ all: [String]) -> some AxisContent {
-        let step = max(1, Int((Double(all.count) / 6).rounded(.up)))
+        let step = max(1, Int((Double(all.count) / 7).rounded(.up)))
         return AxisMarks(values: stride(from: step / 2, to: all.count, by: step).map { all[$0] }) { value in
             // At its natural width, since the last label would otherwise be cut off.
             AxisValueLabel { Text(value.as(String.self) ?? "").fixedSize() }.foregroundStyle(Color.subdued)
