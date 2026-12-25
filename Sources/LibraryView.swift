@@ -127,7 +127,7 @@ struct ScopeGrid: View {
         if isSelecting {
             let chosen = items.filter { selected.contains($0.id) }
             HStack(spacing: 8) {
-                Text(chosen.isEmpty ? "Tap or slide to select" : "\(chosen.count.formatted()) selected")
+                Text(chosen.isEmpty ? "Tap to select" : "\(chosen.count.formatted()) selected")
                     .font(.subheadline.weight(.semibold).monospacedDigit())
                     .lineLimit(1).minimumScaleFactor(0.8)
                     .frame(maxWidth: .infinity, alignment: .leading)

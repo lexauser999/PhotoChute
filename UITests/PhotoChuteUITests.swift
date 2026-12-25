@@ -231,9 +231,14 @@ final class PhotoChuteUITests: XCTestCase {
         app.buttons["select"].tap()
         grid.pinch(withScale: 0.5, velocity: -2)
         grid.pinch(withScale: 2, velocity: 2)
-        XCTAssertTrue(app.staticTexts["Tap or slide to select"].exists)
-        app.cells.matching(identifier: "gridItem").element(boundBy: 0).tap()
-        app.cells.matching(identifier: "gridItem").element(boundBy: 1).tap()
+        XCTAssertTrue(app.staticTexts["Tap to select"].exists)
+        // Zooming may have scrolled, so only tiles clear of the bars are tapped.
+        let clear = app.cells.matching(identifier: "gridItem").allElementsBoundByIndex.map(\.frame)
+            .filter { $0.minY > 130 && $0.maxY < app.frame.height * 0.8 }
+        XCTAssertGreaterThanOrEqual(clear.count, 2)
+        for tile in clear.prefix(2) {
+            app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: tile.midX, dy: tile.midY)).tap()
+        }
         snapshot("8-selecting")
         app.buttons["chuteSelected"].tap()
         XCTAssertEqual(number(in: app.buttons["chute"].firstMatch.label), 3)
@@ -408,6 +413,9 @@ final class PhotoChuteUITests: XCTestCase {
     private func details() -> [String] {
         app.buttons["info"].tap()
         XCTAssertTrue(app.navigationBars["Info"].waitForExistence(timeout: 10))
+        // The map is below the rows.
+        app.navigationBars["Info"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.05)))
         sleep(2)
         snapshot("16-info")
         let found = ["Date", "Time", "Name", "Length", "Place"].map { name -> String in
