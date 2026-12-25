@@ -8,46 +8,50 @@ struct ReviewState: Codable, Equatable {
     private(set) var kept: Set<String> = []
     /// Oldest first.
     private(set) var chute: [String] = []
-    /// Reviewed photos, most recent last, for undo.
+    /// Reviewed items, most recent last, for undo.
     private(set) var history: [String] = []
-    /// How many photos have been deleted through the chute so far.
+    /// How many items have been deleted through the chute so far, and roughly how large they were.
     private(set) var deletedCount = 0
+    private(set) var deletedBytes: Int64 = 0
+    /// Same content as `chute`, for fast lookup. Not saved.
+    private var queued: Set<String> = []
 
-    func isDecided(_ id: String) -> Bool { kept.contains(id) || chute.contains(id) }
+    private enum CodingKeys: String, CodingKey { case kept, chute, history, deletedCount, deletedBytes }
 
-    mutating func keep(_ id: String) {
-        clearDecision(id)
-        kept.insert(id)
-        remember(id)
+    func decision(for id: String) -> Decision? {
+        if queued.contains(id) { return .chute }
+        return kept.contains(id) ? .keep : nil
     }
 
-    mutating func queue(_ id: String) {
-        clearDecision(id)
-        chute.append(id)
-        remember(id)
-    }
-
-    /// Makes a photo unreviewed again. Used by undo and by "put back" in the chute.
-    mutating func clearDecision(_ id: String) {
-        kept.remove(id)
-        chute.removeAll { $0 == id }
-        history.removeAll { $0 == id }
-    }
-
-    /// Drops photos that have just been deleted from the library.
-    mutating func markDeleted(_ ids: [String]) {
-        deletedCount += ids.count
-        let gone = Set(ids)
-        kept.subtract(gone)
-        chute.removeAll { gone.contains($0) }
-        history.removeAll { gone.contains($0) }
-    }
-
-    private mutating func remember(_ id: String) {
+    /// `nil` makes an item unreviewed again.
+    mutating func set(_ decision: Decision?, for id: String) {
+        if self.decision(for: id) != nil {
+            kept.remove(id)
+            if queued.remove(id) != nil { chute.removeAll { $0 == id } }
+            history.removeAll { $0 == id }
+        }
+        guard let decision else { return }
+        switch decision {
+        case .keep: kept.insert(id)
+        case .chute:
+            chute.append(id)
+            queued.insert(id)
+        }
         history.append(id)
         if history.count > Self.historyLimit {
             history.removeFirst(history.count - Self.historyLimit)
         }
+    }
+
+    /// Drops items that have just been deleted from the library.
+    mutating func markDeleted(_ ids: [String], bytes: Int64 = 0) {
+        deletedCount += ids.count
+        deletedBytes += bytes
+        let gone = Set(ids)
+        kept.subtract(gone)
+        queued.subtract(gone)
+        chute.removeAll { gone.contains($0) }
+        history.removeAll { gone.contains($0) }
     }
 }
 
@@ -60,5 +64,7 @@ extension ReviewState {
         chute = try values.decodeIfPresent([String].self, forKey: .chute) ?? []
         history = try values.decodeIfPresent([String].self, forKey: .history) ?? []
         deletedCount = try values.decodeIfPresent(Int.self, forKey: .deletedCount) ?? 0
+        deletedBytes = try values.decodeIfPresent(Int64.self, forKey: .deletedBytes) ?? 0
+        queued = Set(chute)
     }
 }

@@ -3,8 +3,9 @@ import SwiftUI
 struct ChuteView: View {
     @ObservedObject var model: GalleryModel
     @Environment(\.dismiss) private var dismiss
+    @State private var bytes: Int64 = 0
 
-    private let columns = [GridItem(.adaptive(minimum: 100), spacing: 3)]
+    private let columns = [GridItem(.adaptive(minimum: 110), spacing: 3)]
     /// iOS can fail to answer a delete request, so waiting must not trap anyone here.
     private var isLocked: Bool { model.isEmptying && !model.isDeleteSlow }
 
@@ -25,45 +26,30 @@ struct ChuteView: View {
         }
         .preferredColorScheme(.dark)
         .interactiveDismissDisabled(isLocked)
-        .messageAlert($model.alertMessage)
+        .task(id: model.chute.count) {
+            let sizes = await SizeIndex.shared.sizes(of: model.chute.map(\.asset))
+            if !Task.isCancelled { bytes = sizes.values.reduce(0, +) }
+        }
     }
 
     private var empty: some View {
-        VStack(spacing: 12) {
-            Image(systemName: model.lastDeleted > 0 ? "checkmark.circle.fill" : "tray")
-                .font(.system(size: 52))
-                .foregroundColor(model.lastDeleted > 0 ? .kept : .subdued)
-            Text("The chute is empty").font(.title3.bold())
-            Text(model.lastDeleted > 0
-                ? "\(photoCount(model.lastDeleted)) deleted. The space is freed once they leave Recently Deleted in the Photos app, after about 30 days."
-                : "Swipe a photo up to queue it here. Nothing is deleted until you empty the chute.")
-                .foregroundColor(.subdued)
-        }
-        .multilineTextAlignment(.center)
-        .padding(32)
+        EmptyNote(
+            icon: model.lastDeleted > 0 ? "checkmark.circle.fill" : "tray",
+            title: "The chute is empty",
+            text: model.lastDeleted > 0
+                ? "\(itemCount(model.lastDeleted)) deleted. The space is free once they leave Recently Deleted in the Photos app, after about 30 days."
+                : "Swipe a photo up to queue it here. Nothing is deleted until you empty the chute.",
+            color: model.lastDeleted > 0 ? .kept : .subdued)
     }
 
     private var grid: some View {
         ScrollView {
-            Text("Tap a photo to put it back.")
-                .font(.footnote)
+            Text(bytes > 0 ? "\(itemCount(model.chute.count)), about \(sizeText(bytes))" : itemCount(model.chute.count))
+                .font(.subheadline.monospacedDigit())
                 .foregroundColor(.subdued)
-                .padding(.top, 8)
+                .padding(.vertical, 8)
             LazyVGrid(columns: columns, spacing: 3) {
-                ForEach(model.chute) { photo in
-                    Button { withAnimation { model.putBack(photo) } } label: {
-                        ThumbnailView(asset: photo.asset)
-                            .overlay(alignment: .bottomLeading) {
-                                if photo.asset.isFavorite {
-                                    Image(systemName: "heart.fill").font(.caption)
-                                        .foregroundColor(.white).shadow(radius: 2).padding(6)
-                                }
-                            }
-                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Put back photo")
-                }
+                ForEach(model.chute) { tile($0) }
             }
             .padding(.horizontal, 3)
         }
@@ -71,8 +57,37 @@ struct ChuteView: View {
         .safeAreaInset(edge: .bottom) { footer }
     }
 
+    private func tile(_ item: Item) -> some View {
+        Button { Viewer.open(model.chute.map(\.id), at: item.id, model: model) } label: {
+            Color.clear.aspectRatio(1, contentMode: .fit)
+                .overlay { ThumbnailView(asset: item.asset) }
+                .overlay(alignment: .bottomLeading) {
+                    HStack(spacing: 5) {
+                        if model.isFavourite(item) { Image(systemName: "heart.fill") }
+                        if item.info.kind == .video { Text(durationText(item.info.duration)) }
+                    }
+                    .font(.caption.weight(.semibold).monospacedDigit())
+                    .foregroundColor(.white).shadow(radius: 2).padding(7)
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(CardButtonStyle())
+        .accessibilityLabel(item.spoken)
+        .accessibilityIdentifier("chuteItem")
+        .overlay(alignment: .topTrailing) {
+            Button { withAnimation { model.set(nil, for: [item]) } } label: {
+                Image(systemName: "arrow.uturn.backward")
+                    .font(.footnote.bold()).foregroundColor(.white)
+                    .frame(width: 28, height: 28).background(.black.opacity(0.65), in: Circle())
+                    .frame(width: 44, height: 44).contentShape(Rectangle())
+            }
+            .accessibilityLabel("Put back")
+            .accessibilityIdentifier("putBack")
+        }
+    }
+
     private var footer: some View {
-        let favourites = model.chute.filter(\.asset.isFavorite).count
+        let favourites = model.chute.filter { model.isFavourite($0) }.count
         return VStack(spacing: 10) {
             if model.isDeleteSlow {
                 Text("Still waiting for iOS. You can close this and keep reviewing. If nothing happens, reopen PhotoChute; your chute is saved.")
@@ -81,10 +96,8 @@ struct ChuteView: View {
                 Label("Includes \(favourites.formatted()) of your favourites", systemImage: "heart.fill")
                     .font(.footnote)
             }
-            Button {
-                Task { await model.emptyChute() }
-            } label: {
-                Text(model.isEmptying ? "Waiting for iOS…" : "Delete \(photoCount(model.chute.count))")
+            Button { Task { await model.emptyChute() } } label: {
+                Text(model.isEmptying ? "Waiting for iOS…" : "Delete \(itemCount(model.chute.count))")
                     .font(.headline)
                     .foregroundColor(.white)
                     .frame(maxWidth: .infinity, minHeight: 54)

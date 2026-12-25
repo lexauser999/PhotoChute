@@ -13,12 +13,6 @@ struct Month: Hashable, Comparable {
         self.month = month
     }
 
-    init(_ date: Date?, calendar: Calendar) {
-        guard let date else { self = .undated; return }
-        let parts = calendar.dateComponents([.year, .month], from: date)
-        self.init(year: parts.year ?? 0, month: parts.month ?? 0)
-    }
-
     /// Reads the form written by `key`.
     init?(key: String) {
         let parts = key.split(separator: "-").compactMap { Int($0) }

@@ -82,6 +82,7 @@ jobs:
       - name: UI test
         run: |
           xcrun simctl bootstatus "$UDID"
+          xcrun simctl addmedia "$UDID" UITests/Media/*
           xcodebuild test \
             -project PhotoChute.xcodeproj \
             -scheme PhotoChute \

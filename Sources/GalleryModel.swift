@@ -1,166 +1,229 @@
 import Photos
 import SwiftUI
 
+/// The library, every decision, and the deck being reviewed. All screens read from here.
 @MainActor
 final class GalleryModel: NSObject, ObservableObject {
-    enum Phase { case loading, denied, ready }
-    enum Decision { case keep, chute }
+    enum Phase { case welcome, loading, denied, ready }
 
     struct MonthSummary: Identifiable {
         let month: Month
         let total: Int
         let left: Int
-        let cover: PHAsset
+        let cover: PHAsset?
         var id: Month { month }
     }
 
     @Published private(set) var phase = Phase.loading
     @Published private(set) var isLimited = false
-    /// The month being reviewed, or nil for the whole library.
-    @Published private(set) var selectedMonth: Month?
-    /// Photos not reviewed yet in the selected month. The first one is on screen.
-    @Published private(set) var pending: [Photo] = []
-    /// Queued photos that are still in the library, from every month.
-    @Published private(set) var chute: [Photo] = []
+    /// Changes whenever the library does, so that screens know when to read it again.
+    @Published private(set) var version = 0
+    @Published private(set) var albums: [Album] = []
+    /// Set while reviewing.
+    @Published private(set) var deck: Deck?
+    /// Queued items that are still in the library, from every month.
+    @Published private(set) var chute: [Item] = []
     @Published private(set) var isEmptying = false
     /// iOS has not answered the delete request for a while.
     @Published private(set) var isDeleteSlow = false
     /// Size of the batch that was just deleted.
     @Published private(set) var lastDeleted = 0
     @Published private var state = ReviewState()
-    @Published var alertMessage: String?
+    /// Hearts tapped here that the library hasn't reported back yet.
+    @Published private var favourites: [String: Bool] = [:]
 
     private let store = ReviewStore.standard
     private let monthKey = "selectedMonth"
-    private var library: PhotoLibrary.Contents?
-    private var photosByID: [String: Photo] = [:]
-    private var totals: [Month: Int] = [:]
+    private var contents = PhotoLibrary.Contents()
     private var left: [Month: Int] = [:]
-    private var covers: [Month: PHAsset] = [:]
-    /// Photos in the delete request iOS is working on. They can't change until it answers.
+    /// Items in the delete request iOS is working on. They can't change until it answers.
     private var submitted: Set<String> = []
+    private var result: PHFetchResult<PHAsset>?
+    private var hasStarted = false
+    private var isLoading = false
+    private var missedChange = false
     private var generation = 0
-    private var needsSave = false
-    private var isSaving = false
+    private var saveTask: Task<Void, Never>?
+    private var albumTask: Task<Void, Never>?
 
-    // MARK: Derived
+    // MARK: Reading
 
-    var canUndo: Bool { undoable != nil }
-    var hasReviewed: Bool { !state.history.isEmpty }
+    var items: [Item] { contents.items }
     var deletedCount: Int { state.deletedCount }
+    var deletedBytes: Int64 { state.deletedBytes }
+    var totalLeft: Int { left.values.reduce(0, +) }
 
-    /// Photos in the selected month, reviewed or not.
-    var total: Int { selectedMonth.map { totals[$0] ?? 0 } ?? library?.photos.count ?? 0 }
-
-    var queuedInSelection: Int {
-        guard let selectedMonth else { return chute.count }
-        return chute.filter { $0.month == selectedMonth }.count
+    func item(_ id: String?) -> Item? {
+        id.flatMap { contents.indexByID[$0] }.map { contents.items[$0] }
     }
+
+    func decision(for id: String) -> Decision? { state.decision(for: id) }
+    func isFavourite(_ item: Item) -> Bool { favourites[item.id] ?? item.info.isFavourite }
+    func summary(of category: Category) -> PhotoLibrary.Summary? { contents.categories[category] }
 
     /// Newest first.
     var months: [MonthSummary] {
-        totals.keys.sorted(by: >).compactMap { month in
-            guard let total = totals[month], let cover = covers[month] else { return nil }
-            return MonthSummary(month: month, total: total, left: left[month] ?? 0, cover: cover)
+        contents.months.keys.sorted(by: >).map { month in
+            let summary = contents.months[month]
+            return MonthSummary(
+                month: month, total: summary?.count ?? 0, left: left[month] ?? 0, cover: summary?.cover)
         }
+    }
+
+    /// The month to offer first: the one reviewed last, or else the newest with something left.
+    var suggestedMonth: MonthSummary? {
+        let open = months.filter { $0.left > 0 }
+        let last = UserDefaults.standard.string(forKey: monthKey).flatMap(Month.init(key:))
+        return open.first { $0.month == last } ?? open.first
     }
 
     /// The next older month with something left, or else the newest one.
-    var nextMonth: Month? {
-        guard let selectedMonth else { return nil }
-        let open = left.filter { $0.value > 0 && $0.key != selectedMonth }.keys.sorted(by: >)
-        return open.first { $0 < selectedMonth } ?? open.first
+    func month(after month: Month) -> MonthSummary? {
+        let open = months.filter { $0.left > 0 && $0.month != month }
+        return open.first { $0.month < month } ?? open.first
     }
 
-    private var undoable: Photo? {
-        for id in state.history.reversed() where !submitted.contains(id) {
-            if let photo = photosByID[id] { return photo }
+    func items(in scope: Scope) -> [Item] {
+        switch scope {
+        case .all: return items
+        case .random: return items.shuffled()
+        case .longestVideos:
+            return items.filter { $0.info.kind == .video }.sorted { $0.info.duration > $1.info.duration }
+        case .month(let month): return items.filter { $0.info.month == month }
+        case .category(let category):
+            let today = PhotoLibrary.today()
+            return items.filter { category.contains($0.info, today: today) }
+        case .album(let id, _): return PhotoLibrary.ids(inAlbum: id).compactMap { item($0) }
         }
-        return nil
     }
 
     // MARK: Starting
 
     func start() async {
-        guard library == nil else { return }
-        let status = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
+        guard !hasStarted else { return }
+        let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        if status == .notDetermined {
+            phase = .welcome
+        } else {
+            await open(status)
+        }
+    }
+
+    func askForAccess() async {
+        await open(await PHPhotoLibrary.requestAuthorization(for: .readWrite))
+    }
+
+    private func open(_ status: PHAuthorizationStatus) async {
+        guard !hasStarted else { return }
         guard status == .authorized || status == .limited else {
             phase = .denied
             return
         }
+        hasStarted = true
+        phase = .loading
         isLimited = status == .limited
-
         let loaded = store.load()
         state = loaded.state
-        if loaded.recovered {
-            alertMessage = "Your saved progress couldn't be read, so the review starts from the beginning. No photos were deleted."
-        }
-        selectedMonth = UserDefaults.standard.string(forKey: monthKey).flatMap(Month.init(key:))
         PHPhotoLibrary.shared().register(self)
-        await reload { await PhotoLibrary.load() }
+        await load(await PhotoLibrary.fetch())
+        if missedChange { await load(await PhotoLibrary.fetch()) }
         phase = .ready
+        if loaded.recovered {
+            Presenter.alert("Your saved progress couldn't be read, so the review starts from the beginning. No photos were deleted.")
+        }
     }
 
-    func select(_ month: Month?) {
-        selectedMonth = month
-        UserDefaults.standard.set(month?.key, forKey: monthKey)
-        rebuild()
+    // MARK: Reviewing
+
+    /// Starts a deck with everything undecided in the scope, optionally beginning at one item.
+    func review(_ scope: Scope, from first: String? = nil) {
+        let all = items(in: scope)
+        var upcoming = all.map(\.id).filter { state.decision(for: $0) == nil || $0 == first }
+        if let first, let index = upcoming.firstIndex(of: first) {
+            upcoming = Array(upcoming[index...] + upcoming[..<index])
+        }
+        let members = Set(all.map(\.id))
+        let passed = state.history.filter { members.contains($0) && $0 != first && !submitted.contains($0) }
+        if case .month(let month) = scope { UserDefaults.standard.set(month.key, forKey: monthKey) }
+        deck = Deck(scope: scope, passed: passed, upcoming: upcoming)
     }
 
-    // MARK: Decisions
+    func closeDeck() { deck = nil }
 
-    func decide(_ decision: Decision, for photo: Photo) {
-        guard pending.first?.id == photo.id else { return }
-        pending.removeFirst()
-        left[photo.month, default: 1] -= 1
+    /// Decides the item on screen. Returns false if iOS wouldn't allow deleting it.
+    func swipe(_ decision: Decision, _ item: Item) -> Bool {
+        guard deck?.current == item.id else { return false }
+        if decision == .chute, !canDelete(item) { return false }
+        apply(decision, to: item)
+        deck?.advance()
+        return true
+    }
+
+    /// Steps back to the previous item and makes it undecided. Returns the one before it.
+    func goBack() -> Item? {
+        guard let previous = deck?.previous, !submitted.contains(previous) else { return nil }
+        deck?.goBack()
+        if let item = item(previous) { apply(nil, to: item) }
+        return item(deck?.previous)
+    }
+
+    /// Decides items outside the swiping itself. An open deck follows along.
+    func set(_ decision: Decision?, for items: [Item]) {
+        for item in items where !submitted.contains(item.id) && state.decision(for: item.id) != decision {
+            if decision == .chute, !canDelete(item) { return }
+            apply(decision, to: item)
+            if decision == nil { deck?.bringBack(item.id) } else { deck?.markPassed(item.id) }
+        }
+    }
+
+    private func canDelete(_ item: Item) -> Bool {
+        if item.asset.canPerform(.delete) { return true }
+        Presenter.alert("iOS doesn't allow this item to be deleted.")
+        return false
+    }
+
+    private func apply(_ decision: Decision?, to item: Item) {
+        let old = state.decision(for: item.id)
+        guard old != decision else { return }
+        state.set(decision, for: item.id)
+        if old == nil { left[item.info.month, default: 1] -= 1 }
+        if decision == nil { left[item.info.month, default: 0] += 1 }
+        if old == .chute { chute.removeAll { $0.id == item.id } }
+        if decision == .chute { chute.append(item) }
         lastDeleted = 0
-        switch decision {
-        case .keep:
-            state.keep(photo.id)
-        case .chute:
-            state.queue(photo.id)
-            chute.append(photo)
-        }
         save()
     }
 
-    /// Reverts the latest decision whose photo still exists, and says what it was.
-    @discardableResult
-    func undo() -> (photo: Photo, decision: Decision)? {
-        guard let photo = undoable else { return nil }
-        let decision: Decision = state.kept.contains(photo.id) ? .keep : .chute
-        // Follow the photo to its own month, so that it can be seen coming back.
-        if let selectedMonth, selectedMonth != photo.month { select(photo.month) }
-        putBack(photo)
-        return (photo, decision)
-    }
+    // MARK: Favourites
 
-    /// Makes a photo unreviewed again, at the front of the review.
-    func putBack(_ photo: Photo) {
-        guard !submitted.contains(photo.id), state.isDecided(photo.id) else { return }
-        state.clearDecision(photo.id)
-        chute.removeAll { $0.id == photo.id }
-        left[photo.month, default: 0] += 1
-        if selectedMonth == nil || selectedMonth == photo.month {
-            pending.insert(photo, at: 0)
+    func setFavourite(_ isFavourite: Bool, for items: [Item]) {
+        let ids = items.map(\.id)
+        for id in ids { favourites[id] = isFavourite }
+        Task {
+            do {
+                try await PhotoLibrary.setFavourite(isFavourite, ids)
+            } catch {
+                for id in ids { favourites[id] = nil }
+                if (error as? PHPhotosError)?.code != .userCancelled {
+                    Presenter.alert("The favourite couldn't be changed. \(error.localizedDescription)")
+                }
+            }
         }
-        save()
     }
 
     // MARK: Emptying the chute
 
     func emptyChute() async {
         guard !isEmptying, !chute.isEmpty else { return }
-        // One photo that can't be deleted would make the whole batch fail.
-        let ids = chute.filter { $0.asset.canPerform(.delete) }.map(\.id)
+        // One item that can't be deleted would make the whole batch fail.
+        let batch = chute.filter { $0.asset.canPerform(.delete) }
+        let ids = batch.map(\.id)
         let blocked = chute.count - ids.count
-        guard !ids.isEmpty else {
-            alertMessage = "iOS doesn't allow these photos to be deleted."
-            return
-        }
+        guard !ids.isEmpty else { return Presenter.alert("iOS doesn't allow these items to be deleted.") }
 
         isEmptying = true
         submitted = Set(ids)
+        saveNow()
         // Without this, a request that iOS never answers would lock the chute.
         let slowTimer = Task {
             try await Task.sleep(nanoseconds: 15_000_000_000)
@@ -173,93 +236,135 @@ final class GalleryModel: NSObject, ObservableObject {
             submitted = []
         }
 
+        let bytes = await SizeIndex.shared.sizes(of: batch.map(\.asset)).values.reduce(0, +)
         do {
             try await PhotoLibrary.delete(ids)
         } catch {
             // The chute stays as it was.
             if (error as? PHPhotosError)?.code != .userCancelled {
-                alertMessage = "Nothing was deleted. \(error.localizedDescription)"
+                Presenter.alert("Nothing was deleted. \(error.localizedDescription)")
             }
             return
         }
 
-        state.markDeleted(ids)
-        save()
+        state.markDeleted(ids, bytes: bytes)
+        saveNow()
+        chute.removeAll { submitted.contains($0.id) }
         lastDeleted = ids.count
         Haptics.success()
-        await reload { await PhotoLibrary.load() }
+        await load(await PhotoLibrary.fetch())
         if blocked > 0 {
-            alertMessage = "\(blocked) left in the chute because iOS doesn't allow deleting them."
+            Presenter.alert("\(itemCount(blocked)) left in the chute because iOS doesn't allow deleting them.")
         }
     }
 
     // MARK: Library
 
-    private func reload(_ load: () async -> PhotoLibrary.Contents) async {
+    private func load(_ newResult: PHFetchResult<PHAsset>) async {
         generation += 1
         let current = generation
-        let contents = await load()
+        result = newResult
+        isLoading = true
+        missedChange = false
+        let loaded = await PhotoLibrary.contents(of: newResult)
         guard current == generation else { return }
-        library = contents
-        if let month = selectedMonth, !contents.photos.contains(where: { $0.month == month }) {
-            selectedMonth = nil
+        isLoading = false
+        contents = loaded
+        favourites = [:]
+        left = loaded.months.mapValues(\.count)
+        for item in loaded.items where state.decision(for: item.id) != nil {
+            left[item.info.month, default: 1] -= 1
         }
-        rebuild()
+        chute = state.chute.compactMap { item($0) }
+        deck?.keepOnly { loaded.indexByID[$0] != nil }
+        version += 1
+        loadAlbums()
     }
 
-    /// Sorts the library into pending, queued and per-month counts.
-    private func rebuild() {
-        let photos = library?.photos ?? []
-        let queued = Set(state.chute)
-        var unreviewed: [Photo] = []
-        photosByID = [:]
-        photosByID.reserveCapacity(photos.count)
-        totals = [:]
-        left = [:]
-        covers = [:]
-        for photo in photos {
-            photosByID[photo.id] = photo
-            totals[photo.month, default: 0] += 1
-            if covers[photo.month] == nil { covers[photo.month] = photo.asset }
-            if queued.contains(photo.id) || state.kept.contains(photo.id) { continue }
-            left[photo.month, default: 0] += 1
-            if selectedMonth == nil || selectedMonth == photo.month { unreviewed.append(photo) }
+    private func loadAlbums() {
+        albumTask?.cancel()
+        albumTask = Task {
+            let found = await PhotoLibrary.albums()
+            if !Task.isCancelled { albums = found }
         }
-        // Don't swap the photo on screen when the library changes.
-        if let onScreen = pending.first?.id,
-           let index = unreviewed.firstIndex(where: { $0.id == onScreen }) {
-            unreviewed.insert(unreviewed.remove(at: index), at: 0)
-        }
-        pending = unreviewed
-        chute = state.chute.compactMap { photosByID[$0] }
     }
 
     private func libraryChanged(_ change: PHChange) async {
-        guard let library, let details = change.changeDetails(for: library.result) else { return }
-        let result = details.fetchResultAfterChanges
-        await reload { await PhotoLibrary.contents(of: result) }
+        guard let result else {
+            missedChange = true
+            return
+        }
+        guard let details = change.changeDetails(for: result) else {
+            loadAlbums()
+            return
+        }
+        // Hearts and edits change items in place. Anything else is read again.
+        let onlyEdits = details.hasIncrementalChanges && !details.hasMoves && !isLoading
+            && (details.insertedIndexes?.isEmpty ?? true) && (details.removedIndexes?.isEmpty ?? true)
+        if onlyEdits, replace(details.changedObjects) {
+            self.result = details.fetchResultAfterChanges
+            version += 1
+        } else {
+            await load(details.fetchResultAfterChanges)
+        }
+    }
+
+    private func replace(_ assets: [PHAsset]) -> Bool {
+        let calendar = Calendar(identifier: .gregorian)
+        let new = assets.map { Item($0, calendar: calendar) }
+        // A new date moves the item to another place, and a new heart changes the Favourites count.
+        for item in new {
+            guard let old = self.item(item.id), old.info.date == item.info.date else { return false }
+        }
+        for item in new {
+            guard let index = contents.indexByID[item.id] else { continue }
+            let change = (item.info.isFavourite ? 1 : 0) - (contents.items[index].info.isFavourite ? 1 : 0)
+            if change != 0 {
+                var summary = contents.categories[.favourites] ?? PhotoLibrary.Summary()
+                summary.count += change
+                if summary.cover == nil || summary.count == 1 { summary.cover = item.asset }
+                contents.categories[.favourites] = summary.count > 0 ? summary : nil
+            }
+            contents.items[index] = item
+            favourites[item.id] = nil
+            if let place = chute.firstIndex(where: { $0.id == item.id }) { chute[place] = item }
+        }
+        return true
     }
 
     // MARK: Saving
 
-    /// Writes one file at a time. Decisions made during a write are covered by the next one.
+    /// Waits for a short pause, so that fast swiping never competes with writing.
     private func save() {
-        needsSave = true
-        guard !isSaving else { return }
-        isSaving = true
-        Task {
-            while needsSave {
-                needsSave = false
-                let snapshot = state
-                let store = self.store
-                do {
-                    try await Task.detached { try store.save(snapshot) }.value
-                } catch {
-                    alertMessage = "Progress couldn't be saved. \(error.localizedDescription)"
-                }
+        saveTask?.cancel()
+        saveTask = Task {
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            guard !Task.isCancelled else { return }
+            let snapshot = state
+            let store = self.store
+            do {
+                try await Self.write(snapshot, store)
+            } catch {
+                Presenter.alert("Progress couldn't be saved. \(error.localizedDescription)")
             }
-            isSaving = false
         }
+    }
+
+    nonisolated private static let saveQueue = DispatchQueue(label: "review-save")
+
+    /// One queue for every write, so an older file can never replace a newer one.
+    nonisolated private static func write(_ state: ReviewState, _ store: ReviewStore) async throws {
+        try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, Error>) in
+            saveQueue.async { done.resume(with: Result { try store.save(state) }) }
+        }
+    }
+
+    /// For moments when the app may be closed next.
+    func saveNow() {
+        guard hasStarted else { return }
+        saveTask?.cancel()
+        let snapshot = state
+        Self.saveQueue.sync { try? store.save(snapshot) }
     }
 }
 

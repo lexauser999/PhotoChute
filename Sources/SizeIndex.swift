@@ -1,0 +1,70 @@
+import Photos
+
+/// Approximate file sizes. PhotoKit has no documented way to read them before iOS 27,
+/// so a missing size always means "unknown", never zero.
+actor SizeIndex {
+    static let shared = SizeIndex()
+
+    private struct Entry: Codable {
+        let modified: Double
+        let bytes: Int64
+    }
+
+    private var cache: [String: Entry] = [:]
+    private var isLoaded = false
+    private let url = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("sizes.plist")
+
+    /// Reports what is known so far while it works. Results are cached, so a cancelled scan can resume.
+    func sizes(
+        of assets: [PHAsset], progress: (@Sendable (_ done: Int, _ sizes: [String: Int64]) -> Void)? = nil
+    ) async -> [String: Int64] {
+        loadOnce()
+        var sizes: [String: Int64] = [:]
+        var found = false
+        for (index, asset) in assets.enumerated() {
+            if index % 250 == 249 {
+                if Task.isCancelled { break }
+                if index % 2000 == 1999 { progress?(index, sizes) }
+                await Task.yield()
+            }
+            let id = asset.localIdentifier
+            let modified = asset.modificationDate?.timeIntervalSince1970 ?? 0
+            if let known = cache[id], known.modified == modified {
+                sizes[id] = known.bytes
+                continue
+            }
+            let bytes: Int64? = autoreleasepool {
+                let known = PHAssetResource.assetResources(for: asset).compactMap(Self.bytes)
+                return known.isEmpty ? nil : known.reduce(0, +)
+            }
+            guard let bytes else { continue }
+            cache[id] = Entry(modified: modified, bytes: bytes)
+            sizes[id] = bytes
+            found = true
+        }
+        if found { store() }
+        return sizes
+    }
+
+    private static func bytes(of resource: PHAssetResource) -> Int64? {
+        // Checked first, because asking for a missing key would crash.
+        guard resource.responds(to: NSSelectorFromString("fileSize")) else { return nil }
+        return (resource.value(forKey: "fileSize") as? NSNumber)?.int64Value
+    }
+
+    private func loadOnce() {
+        guard !isLoaded else { return }
+        isLoaded = true
+        if let data = try? Data(contentsOf: url),
+           let saved = try? PropertyListDecoder().decode([String: Entry].self, from: data) {
+            cache = saved
+        }
+    }
+
+    private func store() {
+        let encoder = PropertyListEncoder()
+        encoder.outputFormat = .binary
+        try? encoder.encode(cache).write(to: url, options: .atomic)
+    }
+}

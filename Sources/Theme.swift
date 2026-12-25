@@ -10,18 +10,70 @@ extension Color {
     static let deletion = Color(red: 0.784, green: 0.118, blue: 0.137)
 }
 
+extension UIColor {
+    static let canvas = UIColor(Color.canvas)
+    static let queued = UIColor(Color.queued)
+    static let kept = UIColor(Color.kept)
+}
+
 /// A raised tile that dips when pressed.
 struct TileButtonStyle: ButtonStyle {
     var fill = Color.surface
+    var radius: CGFloat = 18
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .background(fill, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .background(fill, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
             .contentShape(Rectangle())
             .opacity(isEnabled ? 1 : 0.35)
             .scaleEffect(configuration.isPressed ? 0.95 : 1)
             .animation(.spring(response: 0.25, dampingFraction: 0.7), value: configuration.isPressed)
+    }
+}
+
+/// For whole cards: only the dip, no background.
+struct CardButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .contentShape(Rectangle())
+            .scaleEffect(configuration.isPressed ? 0.97 : 1)
+            .animation(.spring(response: 0.3, dampingFraction: 0.7), value: configuration.isPressed)
+    }
+}
+
+struct ProgressLine: View {
+    let done: Double
+    var height: CGFloat = 4
+
+    var body: some View {
+        Capsule()
+            .fill(.white.opacity(0.18))
+            .frame(height: height)
+            .overlay {
+                GeometryReader { space in
+                    Capsule().fill(.white).frame(width: space.size.width * min(1, max(0, done)))
+                }
+            }
+            .accessibilityHidden(true)
+    }
+}
+
+struct EmptyNote: View {
+    let icon: String
+    let title: String
+    let text: String
+    var color = Color.subdued
+
+    var body: some View {
+        VStack(spacing: 12) {
+            Image(systemName: icon).font(.system(size: 52)).foregroundColor(color)
+            Text(title).font(.title3.bold())
+            Text(text).foregroundColor(.subdued)
+        }
+        .multilineTextAlignment(.center)
+        .padding(32)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
@@ -33,6 +85,25 @@ enum Haptics {
     static func tick() { impact.impactOccurred() }
     static func success() { UINotificationFeedbackGenerator().notificationOccurred(.success) }
 }
+
+/// Finds the screen that is in front, for things UIKit has to present.
+@MainActor
+enum Presenter {
+    static var front: UIViewController? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        var top = scenes.compactMap(\.keyWindow).first?.rootViewController
+        while let next = top?.presentedViewController, !next.isBeingDismissed { top = next }
+        return top
+    }
+
+    static func alert(_ message: String) {
+        let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "OK", style: .cancel))
+        front?.present(alert, animated: true)
+    }
+}
+
+// MARK: Words and numbers
 
 extension Month {
     var title: String {
@@ -50,20 +121,77 @@ extension Month {
     }
 }
 
-func photoCount(_ count: Int) -> String {
-    count == 1 ? "1 photo" : "\(count.formatted()) photos"
-}
+extension Category {
+    var title: String {
+        switch self {
+        case .favourites: return "Favourites"
+        case .videos: return "Videos"
+        case .screenshots: return "Screenshots"
+        case .livePhotos: return "Live Photos"
+        case .screenRecordings: return "Screen Recordings"
+        case .portraits: return "Portraits"
+        case .panoramas: return "Panoramas"
+        case .bursts: return "Bursts"
+        case .onThisDay: return "On This Day"
+        case .photos: return "Photos"
+        }
+    }
 
-extension View {
-    func messageAlert(_ message: Binding<String?>) -> some View {
-        alert(
-            message.wrappedValue ?? "",
-            isPresented: Binding(
-                get: { message.wrappedValue != nil },
-                set: { if !$0 { message.wrappedValue = nil } }
-            )
-        ) {
-            Button("OK", role: .cancel) {}
+    var icon: String {
+        switch self {
+        case .favourites: return "heart"
+        case .videos: return "video"
+        case .screenshots: return "camera.viewfinder"
+        case .livePhotos: return "livephoto"
+        case .screenRecordings: return "record.circle"
+        case .portraits: return "person.crop.circle"
+        case .panoramas: return "pano"
+        case .bursts: return "square.stack.3d.down.right"
+        case .onThisDay: return "calendar"
+        case .photos: return "photo"
         }
     }
 }
+
+extension Scope {
+    var title: String {
+        switch self {
+        case .all: return "All items"
+        case .random: return "Random"
+        case .longestVideos: return "Longest videos"
+        case .month(let month): return month.title
+        case .category(let category): return category.title
+        case .album(_, let title): return title
+        }
+    }
+}
+
+extension Item {
+    var day: String { info.date?.formatted(date: .long, time: .omitted) ?? "No date" }
+    var time: String? { info.date?.formatted(date: .omitted, time: .shortened) }
+
+    /// For VoiceOver.
+    var spoken: String {
+        let kind: String
+        switch info.kind {
+        case .video: kind = "Video, \(durationText(info.duration))"
+        case .livePhoto: kind = "Live Photo"
+        case .photo: kind = info.isScreenCapture ? "Screenshot" : "Photo"
+        }
+        return [kind, day, time].compactMap { $0 }.joined(separator: ", ")
+    }
+}
+
+func itemCount(_ count: Int) -> String {
+    count == 1 ? "1 item" : "\(count.formatted()) items"
+}
+
+func durationText(_ seconds: Double) -> String {
+    let total = Int(seconds.rounded())
+    let (hours, minutes, rest) = (total / 3600, total / 60 % 60, total % 60)
+    return hours > 0
+        ? String(format: "%d:%02d:%02d", hours, minutes, rest)
+        : String(format: "%d:%02d", minutes, rest)
+}
+
+func sizeText(_ bytes: Int64) -> String { bytes.formatted(.byteCount(style: .file)) }
