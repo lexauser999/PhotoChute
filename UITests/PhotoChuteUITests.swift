@@ -15,6 +15,34 @@ final class PhotoChuteUITests: XCTestCase {
         XCTAssertGreaterThanOrEqual(total, 5, "The simulator needs sample photos")
         snapshot("1-first-photo")
 
+        // Zoom opens and closes without deciding anything.
+        app.otherElements["photo"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["closeZoom"].waitForExistence(timeout: 10), app.debugDescription)
+        snapshot("1b-zoom")
+        app.buttons["closeZoom"].tap()
+        expect(left: total, chute: 0)
+
+        // A month shows only its own photos.
+        app.buttons["months"].tap()
+        XCTAssertTrue(app.buttons["month"].firstMatch.waitForExistence(timeout: 10), app.debugDescription)
+        snapshot("1c-months")
+        app.buttons["month"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["months"].waitForExistence(timeout: 10))
+        sleep(1)
+        let inMonth = left
+        XCTAssertGreaterThan(inMonth, 0)
+        XCTAssertLessThan(inMonth, total, "The sample photos should span several months")
+
+        // Finish it with quick taps, then undo everything.
+        for _ in 0..<inMonth { app.buttons["keep"].tap() }
+        expect(left: 0, chute: 0)
+        snapshot("1d-month-done")
+        for _ in 0..<inMonth { app.buttons["undo"].tap() }
+        expect(left: inMonth, chute: 0)
+        app.buttons["months"].tap()
+        app.buttons["allPhotos"].tap()
+        expect(left: total, chute: 0)
+
         // Wrong directions do nothing.
         app.otherElements["photo"].firstMatch.swipeRight()
         app.otherElements["photo"].firstMatch.swipeDown()

@@ -1,14 +1,10 @@
-import Photos
+import PhotosUI
 import SwiftUI
 
 struct ContentView: View {
     @StateObject private var model = GalleryModel()
-    @Environment(\.scenePhase) private var scenePhase
-    @State private var offset = CGSize.zero
-    @State private var isCommitting = false
     @State private var showingChute = false
-
-    private let swipeDistance: CGFloat = 110
+    @State private var showingMonths = false
 
     var body: some View {
         VStack(spacing: 12) {
@@ -19,128 +15,91 @@ struct ContentView: View {
                 denied
             case .ready:
                 header
-                if model.pending.isEmpty { finished } else { deck }
-                controls
+                DeckView(model: model, showChute: { showingChute = true }, showMonths: { showingMonths = true })
             }
         }
         .foregroundColor(.white)
-        .background(Color.black.ignoresSafeArea())
+        .background(Color.canvas.ignoresSafeArea())
         .preferredColorScheme(.dark)
         .task { await model.start() }
-        .onChange(of: scenePhase) { _ in
-            // A drag interrupted by the system never reports its end.
-            if !isCommitting { offset = .zero }
-        }
         .sheet(isPresented: $showingChute) { ChuteView(model: model) }
+        .sheet(isPresented: $showingMonths) { MonthsView(model: model) }
         .messageAlert(showingChute ? .constant(nil) : $model.alertMessage)
     }
 
-    // MARK: Pieces
-
     private var header: some View {
-        HStack {
-            VStack(alignment: .leading) {
-                Text("\(model.pending.count) left")
-                    .font(.headline)
-                    .accessibilityIdentifier("left")
-                if model.isLimited {
-                    Text("Only the photos you selected").font(.caption).foregroundColor(.gray)
+        VStack(spacing: 10) {
+            HStack(alignment: .center) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Button { showingMonths = true } label: {
+                        HStack(spacing: 6) {
+                            Text(model.selectedMonth?.title ?? "All photos").font(.title2.bold()).lineLimit(1)
+                            Image(systemName: "chevron.down").font(.footnote.bold()).foregroundColor(.subdued)
+                        }
+                        .minimumScaleFactor(0.7)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Choose a month")
+                    .accessibilityIdentifier("months")
+                    Text("\(model.pending.count.formatted()) left")
+                        .font(.subheadline.monospacedDigit())
+                        .foregroundColor(.subdued)
+                        .contentTransition(.numericText())
+                        .accessibilityIdentifier("left")
+                }
+                Spacer()
+                chuteButton
+            }
+            progress
+            if model.isLimited {
+                Button("Only the photos you selected. Select more") { selectMorePhotos() }
+                    .font(.footnote)
+                    .foregroundColor(.subdued)
+                    .frame(minHeight: 32)
+            }
+        }
+        .padding(.horizontal, 16)
+    }
+
+    private var chuteButton: some View {
+        let isEmpty = model.chute.isEmpty
+        return Button { showingChute = true } label: {
+            HStack(spacing: 6) {
+                Image(systemName: isEmpty ? "tray" : "tray.full.fill")
+                Text(model.chute.count.formatted())
+                    .monospacedDigit()
+                    .contentTransition(.numericText())
+            }
+            .font(.headline)
+            .foregroundColor(isEmpty ? .white : .black)
+            .padding(.horizontal, 14)
+            .frame(minHeight: 44)
+        }
+        .buttonStyle(TileButtonStyle(fill: isEmpty ? .surface : .queued))
+        .accessibilityLabel("Chute, \(photoCount(model.chute.count))")
+        .accessibilityIdentifier("chute")
+    }
+
+    private var progress: some View {
+        let done = model.total == 0 ? 0 : 1 - Double(model.pending.count) / Double(model.total)
+        return Capsule()
+            .fill(Color.surface)
+            .frame(height: 4)
+            .overlay {
+                GeometryReader { space in
+                    Capsule().fill(.white.opacity(0.85)).frame(width: space.size.width * done)
                 }
             }
-            Spacer()
-            Button { showingChute = true } label: {
-                Label("Chute \(model.chute.count)", systemImage: "tray.and.arrow.down")
-            }
-            .buttonStyle(.bordered)
-            .disabled(isCommitting)
-            .accessibilityIdentifier("chute")
-        }
-        .padding(.horizontal)
-    }
-
-    private var deck: some View {
-        // The next two photos sit underneath, so they are loaded before they are needed.
-        let cards = Array(model.pending.prefix(3))
-        return ZStack {
-            ForEach(cards, id: \.localIdentifier) { asset in
-                let isTop = asset.localIdentifier == cards.first?.localIdentifier
-                PhotoView(asset: asset)
-                    .overlay { if isTop { swipeLabel } }
-                    .offset(isTop ? offset : .zero)
-                    .zIndex(isTop ? 1 : 0)
-                    .opacity(isTop || asset.localIdentifier == cards.dropFirst().first?.localIdentifier ? 1 : 0)
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .clipped()
-        .contentShape(Rectangle())
-        .gesture(drag)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Photo")
-        .accessibilityIdentifier("photo")
-    }
-
-    @ViewBuilder private var swipeLabel: some View {
-        if offset.width < -20 {
-            badge("KEEP", color: .green, progress: -offset.width / swipeDistance)
-        } else if offset.height < -20 {
-            badge("CHUTE", color: .red, progress: -offset.height / swipeDistance)
-        }
-    }
-
-    private func badge(_ text: String, color: Color, progress: CGFloat) -> some View {
-        Text(text)
-            .font(.largeTitle.bold())
-            .padding(12)
-            .background(color, in: RoundedRectangle(cornerRadius: 12))
-            .opacity(Double(min(progress, 1)))
-    }
-
-    private var controls: some View {
-        HStack {
-            control("Keep", icon: "checkmark", color: .green) { commit(.keep) }
-                .disabled(model.pending.isEmpty || isCommitting)
-            control("Undo", icon: "arrow.uturn.backward", color: .gray) { model.undo() }
-                .disabled(!model.canUndo || isCommitting)
-            control("Delete", icon: "trash", color: .red) { commit(.chute) }
-                .disabled(model.pending.isEmpty || isCommitting)
-        }
-        .padding(.bottom, 8)
-    }
-
-    private func control(
-        _ title: String, icon: String, color: Color, action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            VStack(spacing: 6) {
-                Image(systemName: icon).font(.title2.bold()).frame(height: 28)
-                Text(title).font(.caption)
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 8)
-            .contentShape(Rectangle())
-        }
-        .tint(color)
-        .accessibilityLabel(title)
-        .accessibilityIdentifier(title.lowercased())
-    }
-
-    private var finished: some View {
-        VStack(spacing: 8) {
-            Text("No photos left to review").font(.title3.bold())
-            if !model.chute.isEmpty {
-                Text("Open the chute to delete the photos you queued.").foregroundColor(.gray)
-            }
-        }
-        .multilineTextAlignment(.center)
-        .padding()
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .accessibilityHidden(true)
     }
 
     private var denied: some View {
         VStack(spacing: 12) {
+            Image(systemName: "photo.on.rectangle.angled").font(.system(size: 44)).foregroundColor(.subdued)
             Text("Photo access is off").font(.title3.bold())
-            Text("PhotoChute needs access to show your photos.").foregroundColor(.gray)
+            Text("PhotoChute needs access to show your photos.").foregroundColor(.subdued)
             Button("Open Settings") {
                 if let url = URL(string: UIApplication.openSettingsURLString) {
                     UIApplication.shared.open(url)
@@ -153,66 +112,9 @@ struct ContentView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    // MARK: Swiping
-
-    private var drag: some Gesture {
-        DragGesture()
-            .onChanged { value in
-                guard !isCommitting else { return }
-                offset = resisted(value.translation)
-            }
-            .onEnded { value in
-                guard !isCommitting else { return }
-                let end = value.predictedEndTranslation
-                if isHorizontal(value.translation) {
-                    if value.translation.width < 0, end.width < -swipeDistance { return commit(.keep) }
-                } else {
-                    if value.translation.height < 0, end.height < -swipeDistance { return commit(.chute) }
-                }
-                withAnimation(.spring()) { offset = .zero }
-            }
-    }
-
-    private func isHorizontal(_ size: CGSize) -> Bool { abs(size.width) > abs(size.height) }
-
-    /// Follows the finger left and up. Right and down do nothing, so they barely move.
-    private func resisted(_ size: CGSize) -> CGSize {
-        if isHorizontal(size) {
-            return CGSize(width: size.width < 0 ? size.width : size.width / 6, height: 0)
-        }
-        return CGSize(width: 0, height: size.height < 0 ? size.height : size.height / 6)
-    }
-
-    private func commit(_ decision: GalleryModel.Decision) {
-        guard !isCommitting, let asset = model.pending.first else { return }
-        if decision == .chute, !asset.canPerform(.delete) {
-            withAnimation(.spring()) { offset = .zero }
-            model.alertMessage = "iOS doesn't allow this photo to be deleted."
-            return
-        }
-        isCommitting = true
-        let duration = 0.18
-        withAnimation(.easeIn(duration: duration)) {
-            offset = decision == .keep ? CGSize(width: -600, height: 0) : CGSize(width: 0, height: -1100)
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + duration) {
-            model.decide(decision, for: asset)
-            offset = .zero
-            isCommitting = false
-        }
-    }
-}
-
-extension View {
-    func messageAlert(_ message: Binding<String?>) -> some View {
-        alert(
-            message.wrappedValue ?? "",
-            isPresented: Binding(
-                get: { message.wrappedValue != nil },
-                set: { if !$0 { message.wrappedValue = nil } }
-            )
-        ) {
-            Button("OK", role: .cancel) {}
-        }
+    private func selectMorePhotos() {
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        guard let root = scene?.keyWindow?.rootViewController else { return }
+        PHPhotoLibrary.shared().presentLimitedLibraryPicker(from: root)
     }
 }

@@ -32,34 +32,52 @@ final class ImageLoader: ObservableObject {
     }
 }
 
+/// A photo as a rounded card in its own shape.
 struct PhotoView: View {
-    let asset: PHAsset
+    let photo: Photo
     @StateObject private var loader = ImageLoader()
 
     var body: some View {
-        ZStack {
-            Color.black
-            if let image = loader.image {
-                Image(uiImage: image).resizable().scaledToFit()
+        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+        Color.surface
+            .overlay {
+                if let image = loader.image {
+                    Image(uiImage: image).resizable().scaledToFit()
+                } else if !loader.failed {
+                    ProgressView().tint(.white)
+                }
             }
-            if loader.failed {
-                Text(loader.image == nil
-                    ? "This photo couldn't be loaded"
-                    : "Preview only. The full photo couldn't be loaded.")
-                    .font(.footnote)
-                    .padding(8)
-                    .background(.black.opacity(0.6))
-            } else if !loader.isFinal {
-                ProgressView().tint(.white)
+            .overlay(alignment: .bottom) { status }
+            .aspectRatio(ratio, contentMode: .fit)
+            .clipShape(shape)
+            .overlay { shape.strokeBorder(.white.opacity(0.1), lineWidth: 1) }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .onAppear {
+                let screen = UIScreen.main
+                let size = CGSize(width: screen.bounds.width * screen.scale,
+                                  height: screen.bounds.height * screen.scale)
+                loader.load(photo.asset, size: size, contentMode: .aspectFit)
             }
+            .onDisappear { loader.cancel() }
+    }
+
+    private var ratio: CGFloat {
+        let size = loader.image?.size
+            ?? CGSize(width: photo.asset.pixelWidth, height: photo.asset.pixelHeight)
+        return size.width > 0 && size.height > 0 ? size.width / size.height : 1
+    }
+
+    @ViewBuilder private var status: some View {
+        if loader.failed {
+            Text(loader.image == nil
+                ? "This photo couldn't be loaded"
+                : "Preview only. The full photo couldn't be loaded.")
+                .font(.footnote)
+                .multilineTextAlignment(.center)
+                .padding(10)
+                .background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 10))
+                .padding(12)
         }
-        .onAppear {
-            let screen = UIScreen.main
-            let size = CGSize(width: screen.bounds.width * screen.scale,
-                              height: screen.bounds.height * screen.scale)
-            loader.load(asset, size: size, contentMode: .aspectFit)
-        }
-        .onDisappear { loader.cancel() }
     }
 }
 

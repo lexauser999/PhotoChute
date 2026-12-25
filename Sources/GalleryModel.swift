@@ -6,22 +6,80 @@ final class GalleryModel: NSObject, ObservableObject {
     enum Phase { case loading, denied, ready }
     enum Decision { case keep, chute }
 
+    struct MonthSummary: Identifiable {
+        let month: Month
+        let total: Int
+        let left: Int
+        let cover: PHAsset
+        var id: Month { month }
+    }
+
     @Published private(set) var phase = Phase.loading
     @Published private(set) var isLimited = false
-    /// Photos not reviewed yet. The first one is on screen.
-    @Published private(set) var pending: [PHAsset] = []
-    /// Queued photos that are still in the library.
-    @Published private(set) var chute: [PHAsset] = []
+    /// The month being reviewed, or nil for the whole library.
+    @Published private(set) var selectedMonth: Month?
+    /// Photos not reviewed yet in the selected month. The first one is on screen.
+    @Published private(set) var pending: [Photo] = []
+    /// Queued photos that are still in the library, from every month.
+    @Published private(set) var chute: [Photo] = []
     @Published private(set) var isEmptying = false
+    /// iOS has not answered the delete request for a while.
+    @Published private(set) var isDeleteSlow = false
+    /// Size of the batch that was just deleted.
+    @Published private(set) var lastDeleted = 0
     @Published private var state = ReviewState()
     @Published var alertMessage: String?
 
     private let store = ReviewStore.standard
-    private let saveQueue = DispatchQueue(label: "review-save")
-    private var library: PHFetchResult<PHAsset>?
+    private let monthKey = "selectedMonth"
+    private var library: PhotoLibrary.Contents?
+    private var photosByID: [String: Photo] = [:]
+    private var totals: [Month: Int] = [:]
+    private var left: [Month: Int] = [:]
+    private var covers: [Month: PHAsset] = [:]
+    /// Photos in the delete request iOS is working on. They can't change until it answers.
+    private var submitted: Set<String> = []
     private var generation = 0
+    private var needsSave = false
+    private var isSaving = false
 
-    var canUndo: Bool { !state.history.isEmpty && !isEmptying }
+    // MARK: Derived
+
+    var canUndo: Bool { undoable != nil }
+    var hasReviewed: Bool { !state.history.isEmpty }
+    var deletedCount: Int { state.deletedCount }
+
+    /// Photos in the selected month, reviewed or not.
+    var total: Int { selectedMonth.map { totals[$0] ?? 0 } ?? library?.photos.count ?? 0 }
+
+    var queuedInSelection: Int {
+        guard let selectedMonth else { return chute.count }
+        return chute.filter { $0.month == selectedMonth }.count
+    }
+
+    /// Newest first.
+    var months: [MonthSummary] {
+        totals.keys.sorted(by: >).compactMap { month in
+            guard let total = totals[month], let cover = covers[month] else { return nil }
+            return MonthSummary(month: month, total: total, left: left[month] ?? 0, cover: cover)
+        }
+    }
+
+    /// The next older month with something left, or else the newest one.
+    var nextMonth: Month? {
+        guard let selectedMonth else { return nil }
+        let open = left.filter { $0.value > 0 && $0.key != selectedMonth }.keys.sorted(by: >)
+        return open.first { $0 < selectedMonth } ?? open.first
+    }
+
+    private var undoable: Photo? {
+        for id in state.history.reversed() where !submitted.contains(id) {
+            if let photo = photosByID[id] { return photo }
+        }
+        return nil
+    }
+
+    // MARK: Starting
 
     func start() async {
         guard library == nil else { return }
@@ -37,48 +95,55 @@ final class GalleryModel: NSObject, ObservableObject {
         if loaded.recovered {
             alertMessage = "Your saved progress couldn't be read, so the review starts from the beginning. No photos were deleted."
         }
+        selectedMonth = UserDefaults.standard.string(forKey: monthKey).flatMap(Month.init(key:))
         PHPhotoLibrary.shared().register(self)
-        await show(PhotoLibrary.fetchPhotos())
+        await reload { await PhotoLibrary.load() }
         phase = .ready
+    }
+
+    func select(_ month: Month?) {
+        selectedMonth = month
+        UserDefaults.standard.set(month?.key, forKey: monthKey)
+        rebuild()
     }
 
     // MARK: Decisions
 
-    func decide(_ decision: Decision, for asset: PHAsset) {
-        let id = asset.localIdentifier
-        guard pending.first?.localIdentifier == id else { return }
+    func decide(_ decision: Decision, for photo: Photo) {
+        guard pending.first?.id == photo.id else { return }
         pending.removeFirst()
+        left[photo.month, default: 1] -= 1
+        lastDeleted = 0
         switch decision {
         case .keep:
-            state.keep(id)
+            state.keep(photo.id)
         case .chute:
-            state.queue(id)
-            chute.append(asset)
+            state.queue(photo.id)
+            chute.append(photo)
         }
         save()
     }
 
-    /// Reverts the latest decision whose photo can still be shown.
-    func undo() {
-        guard canUndo else { return }
-        let found = PHAsset.fetchAssets(withLocalIdentifiers: state.history, options: nil)
-        var byID: [String: PHAsset] = [:]
-        found.enumerateObjects { asset, _, _ in byID[asset.localIdentifier] = asset }
-        guard let id = state.history.last(where: { byID[$0] != nil }), let asset = byID[id] else {
-            alertMessage = "The photos you reviewed last are no longer available."
-            return
-        }
-        putBack(asset)
+    /// Reverts the latest decision whose photo still exists, and says what it was.
+    @discardableResult
+    func undo() -> (photo: Photo, decision: Decision)? {
+        guard let photo = undoable else { return nil }
+        let decision: Decision = state.kept.contains(photo.id) ? .keep : .chute
+        // Follow the photo to its own month, so that it can be seen coming back.
+        if let selectedMonth, selectedMonth != photo.month { select(photo.month) }
+        putBack(photo)
+        return (photo, decision)
     }
 
-    /// Returns a photo to the front of the review.
-    func putBack(_ asset: PHAsset) {
-        guard !isEmptying else { return }
-        let id = asset.localIdentifier
-        state.clearDecision(id)
-        chute.removeAll { $0.localIdentifier == id }
-        pending.removeAll { $0.localIdentifier == id }
-        pending.insert(asset, at: 0)
+    /// Makes a photo unreviewed again, at the front of the review.
+    func putBack(_ photo: Photo) {
+        guard !submitted.contains(photo.id), state.isDecided(photo.id) else { return }
+        state.clearDecision(photo.id)
+        chute.removeAll { $0.id == photo.id }
+        left[photo.month, default: 0] += 1
+        if selectedMonth == nil || selectedMonth == photo.month {
+            pending.insert(photo, at: 0)
+        }
         save()
     }
 
@@ -86,15 +151,26 @@ final class GalleryModel: NSObject, ObservableObject {
 
     func emptyChute() async {
         guard !isEmptying, !chute.isEmpty else { return }
-        isEmptying = true
-        defer { isEmptying = false }
-
         // One photo that can't be deleted would make the whole batch fail.
-        let ids = chute.filter { $0.canPerform(.delete) }.map(\.localIdentifier)
+        let ids = chute.filter { $0.asset.canPerform(.delete) }.map(\.id)
         let blocked = chute.count - ids.count
         guard !ids.isEmpty else {
             alertMessage = "iOS doesn't allow these photos to be deleted."
             return
+        }
+
+        isEmptying = true
+        submitted = Set(ids)
+        // Without this, a request that iOS never answers would lock the chute.
+        let slowTimer = Task {
+            try await Task.sleep(nanoseconds: 15_000_000_000)
+            isDeleteSlow = true
+        }
+        defer {
+            slowTimer.cancel()
+            isDeleteSlow = false
+            isEmptying = false
+            submitted = []
         }
 
         do {
@@ -107,9 +183,11 @@ final class GalleryModel: NSObject, ObservableObject {
             return
         }
 
-        state.forget(ids)
+        state.markDeleted(ids)
         save()
-        await show(PhotoLibrary.fetchPhotos())
+        lastDeleted = ids.count
+        Haptics.success()
+        await reload { await PhotoLibrary.load() }
         if blocked > 0 {
             alertMessage = "\(blocked) left in the chute because iOS doesn't allow deleting them."
         }
@@ -117,50 +195,70 @@ final class GalleryModel: NSObject, ObservableObject {
 
     // MARK: Library
 
-    private func show(_ result: PHFetchResult<PHAsset>) async {
-        library = result
+    private func reload(_ load: () async -> PhotoLibrary.Contents) async {
         generation += 1
         let current = generation
-        let assets = await PhotoLibrary.assets(in: result)
+        let contents = await load()
         guard current == generation else { return }
+        library = contents
+        if let month = selectedMonth, !contents.photos.contains(where: { $0.month == month }) {
+            selectedMonth = nil
+        }
+        rebuild()
+    }
 
-        let decided = state.decided
+    /// Sorts the library into pending, queued and per-month counts.
+    private func rebuild() {
+        let photos = library?.photos ?? []
         let queued = Set(state.chute)
-        var unreviewed: [PHAsset] = []
-        var queuedByID: [String: PHAsset] = [:]
-        for asset in assets {
-            let id = asset.localIdentifier
-            if queued.contains(id) {
-                queuedByID[id] = asset
-            } else if !decided.contains(id) {
-                unreviewed.append(asset)
-            }
+        var unreviewed: [Photo] = []
+        photosByID = [:]
+        photosByID.reserveCapacity(photos.count)
+        totals = [:]
+        left = [:]
+        covers = [:]
+        for photo in photos {
+            photosByID[photo.id] = photo
+            totals[photo.month, default: 0] += 1
+            if covers[photo.month] == nil { covers[photo.month] = photo.asset }
+            if queued.contains(photo.id) || state.kept.contains(photo.id) { continue }
+            left[photo.month, default: 0] += 1
+            if selectedMonth == nil || selectedMonth == photo.month { unreviewed.append(photo) }
         }
         // Don't swap the photo on screen when the library changes.
-        if let onScreen = pending.first?.localIdentifier,
-           let index = unreviewed.firstIndex(where: { $0.localIdentifier == onScreen }) {
+        if let onScreen = pending.first?.id,
+           let index = unreviewed.firstIndex(where: { $0.id == onScreen }) {
             unreviewed.insert(unreviewed.remove(at: index), at: 0)
         }
         pending = unreviewed
-        chute = state.chute.compactMap { queuedByID[$0] }
+        chute = state.chute.compactMap { photosByID[$0] }
     }
 
     private func libraryChanged(_ change: PHChange) async {
-        guard let library, let details = change.changeDetails(for: library) else { return }
-        await show(details.fetchResultAfterChanges)
+        guard let library, let details = change.changeDetails(for: library.result) else { return }
+        let result = details.fetchResultAfterChanges
+        await reload { await PhotoLibrary.contents(of: result) }
     }
 
+    // MARK: Saving
+
+    /// Writes one file at a time. Decisions made during a write are covered by the next one.
     private func save() {
-        let snapshot = state
-        let store = self.store
-        saveQueue.async { [weak self] in
-            do {
-                try store.save(snapshot)
-            } catch {
-                Task { @MainActor in
-                    self?.alertMessage = "Progress couldn't be saved. \(error.localizedDescription)"
+        needsSave = true
+        guard !isSaving else { return }
+        isSaving = true
+        Task {
+            while needsSave {
+                needsSave = false
+                let snapshot = state
+                let store = self.store
+                do {
+                    try await Task.detached { try store.save(snapshot) }.value
+                } catch {
+                    alertMessage = "Progress couldn't be saved. \(error.localizedDescription)"
                 }
             }
+            isSaving = false
         }
     }
 }

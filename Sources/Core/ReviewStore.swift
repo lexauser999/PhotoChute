@@ -16,8 +16,8 @@ struct ReviewStore {
         do {
             return (try JSONDecoder().decode(ReviewState.self, from: Data(contentsOf: url)), false)
         } catch {
-            let backup = url.appendingPathExtension("unreadable")
-            try? FileManager.default.removeItem(at: backup)
+            // Named by time, so an earlier backup is never replaced.
+            let backup = url.appendingPathExtension("unreadable-\(Int(Date().timeIntervalSince1970))")
             try? FileManager.default.moveItem(at: url, to: backup)
             return (ReviewState(), true)
         }

@@ -21,7 +21,7 @@ final class ReviewCoreTests: XCTestCase {
         XCTAssertEqual(state.kept, ["a"])
         XCTAssertEqual(state.chute, ["b", "c"])
         XCTAssertEqual(state.history, ["a", "b", "c"])
-        XCTAssertEqual(state.decided, ["a", "b", "c"])
+        for id in ["a", "b", "c"] { XCTAssertTrue(state.isDecided(id)) }
     }
 
     func testChangingADecisionNeverLeavesAPhotoInBothPlaces() {
@@ -38,18 +38,20 @@ final class ReviewCoreTests: XCTestCase {
         state.keep("a")
         state.queue("b")
         state.clearDecision("b")
-        XCTAssertEqual(state.decided, ["a"])
+        XCTAssertTrue(state.isDecided("a"))
+        XCTAssertFalse(state.isDecided("b"))
         XCTAssertEqual(state.history, ["a"])
         state.clearDecision("a")
         XCTAssertEqual(state, ReviewState())
     }
 
-    func testForgetRemovesOnlyDeletedPhotos() {
+    func testMarkDeletedRemovesOnlyThosePhotos() {
         var state = ReviewState()
         state.keep("a")
         state.queue("b")
         state.queue("c")
-        state.forget(["b"])
+        state.markDeleted(["b"])
+        XCTAssertEqual(state.deletedCount, 1)
         XCTAssertEqual(state.kept, ["a"])
         XCTAssertEqual(state.chute, ["c"])
         XCTAssertEqual(state.history, ["a", "c"])
@@ -86,7 +88,37 @@ final class ReviewCoreTests: XCTestCase {
         let loaded = store.load()
         XCTAssertEqual(loaded.state, ReviewState())
         XCTAssertTrue(loaded.recovered)
-        let backup = store.url.appendingPathExtension("unreadable")
-        XCTAssertEqual(try Data(contentsOf: backup), Data("not json".utf8))
+        let files = try FileManager.default.contentsOfDirectory(
+            at: store.url.deletingLastPathComponent(), includingPropertiesForKeys: nil)
+        XCTAssertEqual(files.count, 1)
+        XCTAssertEqual(try Data(contentsOf: files[0]), Data("not json".utf8))
+    }
+
+    /// The exact shape written by version 0.1.0.
+    func testFileFromFirstVersionStillLoads() throws {
+        try store.save(ReviewState())
+        try Data(#"{"kept":["a"],"chute":["b"],"history":["a","b"]}"#.utf8).write(to: store.url)
+        let loaded = store.load()
+        XCTAssertFalse(loaded.recovered)
+        XCTAssertEqual(loaded.state.kept, ["a"])
+        XCTAssertEqual(loaded.state.chute, ["b"])
+        XCTAssertEqual(loaded.state.history, ["a", "b"])
+        XCTAssertEqual(loaded.state.deletedCount, 0)
+    }
+
+    func testMonthFromDate() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        let lastSecondOf2023 = Date(timeIntervalSince1970: 1_704_067_199)
+        XCTAssertEqual(Month(lastSecondOf2023, calendar: calendar), Month(year: 2023, month: 12))
+        XCTAssertEqual(Month(lastSecondOf2023 + 1, calendar: calendar), Month(year: 2024, month: 1))
+        XCTAssertEqual(Month(nil, calendar: calendar), .undated)
+    }
+
+    func testMonthOrderAndKey() {
+        let months = [Month(year: 2024, month: 2), .undated, Month(year: 2023, month: 12)]
+        XCTAssertEqual(months.sorted(), [.undated, Month(year: 2023, month: 12), Month(year: 2024, month: 2)])
+        for month in months { XCTAssertEqual(Month(key: month.key), month) }
+        XCTAssertNil(Month(key: "nonsense"))
     }
 }
