@@ -13,6 +13,7 @@ final class PhotoChuteUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["left"].waitForExistence(timeout: 30), app.debugDescription)
         let total = left
         XCTAssertGreaterThanOrEqual(total, 5, "The simulator needs sample photos")
+        XCTAssertFalse(app.buttons["undo"].isEnabled)
         snapshot("1-first-photo")
 
         // Zoom opens and closes without deciding anything.
