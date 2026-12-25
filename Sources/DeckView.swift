@@ -20,13 +20,15 @@ struct DeckView: View {
         // Stays filled in while the cover slides away.
         let deck = model.deck ?? Deck(scope: .all, upcoming: [])
         let current = model.item(deck.current)
+        // While iOS deletes the chute, nothing in it can come back.
+        let previous = model.isEmptying ? nil : model.item(deck.previous)
         VStack(spacing: 12) {
             header(deck)
             ZStack {
                 if current == nil, model.deck != nil { finished(deck) }
                 CardStage(
                     front: deck.upcoming(5).compactMap { model.item($0) },
-                    previous: model.item(deck.previous),
+                    previous: previous,
                     handle: parts.stage,
                     onDecide: { model.swipe($0, $1) },
                     onBack: { model.goBack() },
@@ -44,18 +46,18 @@ struct DeckView: View {
                 MediaBar(media: parts.media).padding(.horizontal, 16)
                 details(current)
             }
-            controls(deck, current)
+            controls(deck, current, canGoBack: previous != nil)
         }
         .foregroundColor(.white)
         .background(Color.canvas.ignoresSafeArea())
         .preferredColorScheme(.dark)
-        .onChange(of: scenePhase) { parts.media.setActive($0 == .active) }
+        .onChange(of: scenePhase) { parts.media.pause($0 != .active, for: .background) }
         .onDisappear { parts.media.stop() }
     }
 
     private func open(_ item: Item) {
-        parts.media.setActive(false)
-        Viewer.open([item.id], at: item.id, model: model) { parts.media.setActive(true) }
+        parts.media.pause(true, for: .covered)
+        Viewer.open([item.id], at: item.id, model: model) { parts.media.pause(false, for: .covered) }
     }
 
     // MARK: Pieces
@@ -78,7 +80,7 @@ struct DeckView: View {
                     .accessibilityLabel("Close")
                     .accessibilityIdentifier("closeDeck")
                     Spacer()
-                    ChuteButton(model: model) { parts.media.setActive(!$0) }
+                    ChuteButton(model: model) { parts.media.pause($0, for: .covered) }
                 }
             }
             ProgressLine(done: deck.total == 0 ? 1 : Double(deck.reviewed.count) / Double(deck.total))
@@ -117,7 +119,7 @@ struct DeckView: View {
         .padding(.horizontal, 16)
     }
 
-    private func controls(_ deck: Deck, _ current: Item?) -> some View {
+    private func controls(_ deck: Deck, _ current: Item?, canGoBack: Bool) -> some View {
         VStack(spacing: 8) {
             if deck.reviewed.isEmpty, current != nil {
                 Text("Left to keep, up for the chute, right to go back")
@@ -127,7 +129,7 @@ struct DeckView: View {
                 control("Keep", icon: "checkmark", color: .kept) { parts.stage.view?.decide(.keep) }
                     .disabled(current == nil)
                 control("Undo", icon: "arrow.uturn.backward", color: .white) { parts.stage.view?.goBack() }
-                    .disabled(deck.previous == nil)
+                    .disabled(!canGoBack)
                 control("Delete", icon: "tray.and.arrow.down.fill", color: .queued) { parts.stage.view?.decide(.chute) }
                     .disabled(current == nil)
                     .accessibilityHint("Puts it in the chute")

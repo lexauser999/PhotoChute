@@ -70,7 +70,7 @@ struct ViewerView: View {
         .sheet(isPresented: $showsInfo) {
             if let item = model.item(state.id) { InfoView(item: item) }
         }
-        .onChange(of: scenePhase) { state.media.setActive($0 == .active) }
+        .onChange(of: scenePhase) { state.media.pause($0 != .active, for: .background) }
         .onDisappear {
             state.media.stop()
             onClose()

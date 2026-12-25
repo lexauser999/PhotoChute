@@ -8,6 +8,8 @@ import SwiftUI
 final class MediaController: ObservableObject {
     enum Phase: Equatable { case idle, loading(Double?), inCloud, ready, failed }
 
+    enum PauseReason { case background, covered }
+
     @Published private(set) var phase = Phase.idle
     @Published private(set) var item: Item?
     @Published private(set) var time = 0.0
@@ -24,6 +26,7 @@ final class MediaController: ObservableObject {
     private var readyObserver: NSKeyValueObservation?
     /// Changes on every start and stop, so that late answers from iOS are ignored.
     private var token = UUID()
+    private var pauses: Set<PauseReason> = []
     private var isScrubbing = false
     private var isSeeking = false
     private var pendingSeek: Double?
@@ -161,7 +164,7 @@ final class MediaController: ObservableObject {
             DispatchQueue.main.async {
                 guard let self, self.token == current else { return }
                 self.player.seek(to: .zero)
-                if self.isPlaying { self.player.play() }
+                self.resumeOrPause()
             }
         }
         timeObserver = player.addPeriodicTimeObserver(
@@ -184,13 +187,13 @@ final class MediaController: ObservableObject {
         }
         phase = .ready
         isPlaying = true
-        player.play()
+        resumeOrPause()
     }
 
     func togglePlaying() {
         guard phase == .ready else { return }
         isPlaying.toggle()
-        if isPlaying { player.play() } else { player.pause() }
+        resumeOrPause()
     }
 
     func toggleSound() {
@@ -213,7 +216,7 @@ final class MediaController: ObservableObject {
         time = seconds
         pendingSeek = seconds
         seekNext()
-        if !isEditing, isPlaying { player.play() }
+        if !isEditing { resumeOrPause() }
     }
 
     private func seekNext() {
@@ -231,10 +234,15 @@ final class MediaController: ObservableObject {
         }
     }
 
-    /// Pauses while something covers the media, and resumes after.
-    func setActive(_ isActive: Bool) {
+    /// Plays only while nothing holds it back, whatever order the reasons come and go in.
+    func pause(_ isPaused: Bool, for reason: PauseReason) {
+        if isPaused { pauses.insert(reason) } else { pauses.remove(reason) }
+        resumeOrPause()
+    }
+
+    private func resumeOrPause() {
         guard phase == .ready, item?.info.kind == .video else { return }
-        if isActive, isPlaying { player.play() } else { player.pause() }
+        if isPlaying, pauses.isEmpty, !isScrubbing { player.play() } else { player.pause() }
     }
 }
 

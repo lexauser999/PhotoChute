@@ -273,6 +273,8 @@ final class CardStageView: UIView, UIGestureRecognizerDelegate {
     /// Safe to call repeatedly with the same values.
     func show(_ items: [Item], previous: Item?) {
         let oldTop = front.first?.id
+        // The library changed under the finger. A drag must never carry over to another item.
+        if mode != nil, oldTop != items.first?.id || self.previous?.id != previous?.id { cancelDrag() }
         front = items
         self.previous = previous
         let wanted = front + [previous].compactMap { $0 }
@@ -371,7 +373,7 @@ final class CardStageView: UIView, UIGestureRecognizerDelegate {
         case .began: begin(translation, velocity: pan.velocity(in: self))
         case .changed: track(translation - startTranslation)
         case .ended: release(velocity: pan.velocity(in: self))
-        case .cancelled, .failed: settle(velocity: .zero)
+        case .cancelled, .failed: if mode != nil { settle(velocity: .zero) }
         default: break
         }
     }
@@ -463,6 +465,12 @@ final class CardStageView: UIView, UIGestureRecognizerDelegate {
         }
         mode = nil
         armed = nil
+    }
+
+    private func cancelDrag() {
+        settle(velocity: .zero)
+        pan.isEnabled = false
+        pan.isEnabled = true
     }
 
     // MARK: Outcomes. The buttons call these too, so they teach the gesture.
