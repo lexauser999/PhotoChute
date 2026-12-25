@@ -100,7 +100,10 @@ struct ContentView: View {
         HStack {
             let hasPhoto = !model.pending.isEmpty
             control("Keep", icon: "checkmark", color: .green, available: hasPhoto) { commit(.keep) }
-            control("Undo", icon: "arrow.uturn.backward", color: .white, available: model.canUndo) { model.undo() }
+            control("Undo", icon: "arrow.uturn.backward", color: .white, available: model.canUndo) {
+                // Ignored mid-swipe rather than disabled, which would make the buttons flicker.
+                if !isCommitting { model.undo() }
+            }
             control("Delete", icon: "trash", color: .red, available: hasPhoto) { commit(.chute) }
         }
         .padding(.bottom, 8)
@@ -118,11 +121,10 @@ struct ContentView: View {
             .padding(.vertical, 8)
             .contentShape(Rectangle())
             .foregroundColor(color)
-            // Not dimmed during the short swipe animation, which would flicker.
-            .opacity(available ? 1 : 0.35)
+            .opacity(available ? 1 : 0.5)
         }
         .buttonStyle(.plain)
-        .disabled(!available || isCommitting)
+        .disabled(!available)
         .accessibilityLabel(title)
         .accessibilityIdentifier(title.lowercased())
     }
