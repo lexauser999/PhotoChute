@@ -79,6 +79,7 @@ final class VideoShrinkerTests: XCTestCase {
         XCTAssertEqual(try MovieDates.date(in: source), date)
         let (before, after, _) = try await shrink(source, .mov, date: date)
         let (old, new) = (try await texts(before), try await texts(after))
+        print("details", old, new)
         for name in ["creationdate", "location.ISO6709", "make", "model"] {
             let key = "mdta/com.apple.quicktime." + name
             XCTAssertNotNil(old[key], name)

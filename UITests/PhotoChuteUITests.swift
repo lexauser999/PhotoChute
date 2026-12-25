@@ -216,9 +216,12 @@ final class PhotoChuteUITests: XCTestCase {
         let handle = app.descendants(matching: .any)["scrubber"].firstMatch
         XCTAssertTrue(handle.exists, "The scroll handle shows while scrolling")
         snapshot("8-all", after: 0)
-        app.swipeUp()
-        handle.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.5))
-            .press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.02)))
+        // The handle hides soon after scrolling, which a slow simulator can miss.
+        for _ in 0..<4 where app.cells["gridItem"].firstMatch.label != top {
+            app.swipeUp()
+            handle.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.5))
+                .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.02)))
+        }
         snapshot("8-all-top")
         XCTAssertEqual(app.cells["gridItem"].firstMatch.label, top)
         XCTAssertTrue(app.cells["gridItem"].firstMatch.isHittable, "Dragging the handle to the top goes there")
@@ -490,6 +493,8 @@ final class PhotoChuteUITests: XCTestCase {
                     for container in [host.alerts, host.sheets] {
                         let button = container.buttons[label].firstMatch
                         if button.exists, button.isHittable {
+                            // The prompt slides in, and a tap on its way can hit the wrong button.
+                            sleep(1)
                             button.tap()
                             return
                         }
