@@ -274,7 +274,8 @@ struct SimilarView: View {
         .navigationTitle("Similar photos")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar { ToolbarItem(placement: .navigationBarTrailing) { StatusButtons(model: model) } }
-        .overlay(alignment: .bottom) { ToastView(toast: $toast).padding(.bottom, 16) }
+        // While photos are compared, the message shows there.
+        .overlay(alignment: .bottom) { if !isOpen { ToastView(toast: $toast).padding(.bottom, 16) } }
         .task(id: model.version) { finder.start() }
         .fullScreenCover(isPresented: $isOpen) {
             ZStack(alignment: .bottom) {

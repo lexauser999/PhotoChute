@@ -371,26 +371,34 @@ struct DeckView: View {
     private func finished(_ deck: Deck) -> some View {
         let queued = deck.ids.filter { model.isQueued($0) }.count
         let kept = model.keptInDeck
+        let open = model.openInDeck
         var next: Month?
-        var title = "That was everything"
+        var title = open.isEmpty ? "That was everything" : "That was the last one"
         if case .month(let month) = deck.scope {
             next = model.month(after: month)
-            title = "\(month.title) is done"
+            title = open.isEmpty ? "\(month.title) is done" : "The end of \(month.title)"
         }
         return ScrollView {
             VStack(spacing: 16) {
-                Image(systemName: "checkmark.circle.fill").font(.system(size: 64)).foregroundColor(.kept)
+                Image(systemName: open.isEmpty ? "checkmark.circle.fill" : "circle.dashed").font(.system(size: 64))
+                    .foregroundColor(open.isEmpty ? .kept : .subdued)
                 VStack(spacing: 6) {
                     Text(deck.ids.isEmpty ? "Nothing to review" : title).font(.title.bold())
                     if kept + queued > 0 {
-                        Text("\(kept.formatted()) kept, \(queued.formatted()) in the trash")
+                        Text("\(kept.formatted()) kept, \(queued.formatted()) in the trash"
+                            + (open.isEmpty ? "" : ", \(open.count.formatted()) not decided"))
                             .font(.subheadline.monospacedDigit()).foregroundColor(.subdued)
                             .accessibilityIdentifier("finishedSummary")
                     }
                 }
                 VStack(spacing: 10) {
+                    if let first = open.first {
+                        wideButton("Go to what's left", fill: .white, text: .black) { model.jump(to: first) }
+                            .accessibilityIdentifier("finishedOpen")
+                    }
                     if let next {
-                        wideButton("Continue with \(next.title)", fill: .white, text: .black) {
+                        wideButton("Continue with \(next.title)", fill: open.isEmpty ? .white : .surface,
+                                   text: open.isEmpty ? .black : .white) {
                             model.review(.month(next), isReversed: deck.isReversed)
                         }
                     }
@@ -398,8 +406,8 @@ struct DeckView: View {
                         wideButton("Open the trash, \(itemCount(queued))", fill: .surface, text: .white) { sheet = .chute }
                             .accessibilityIdentifier("finishedChute")
                     }
-                    wideButton("Done", fill: next == nil && queued == 0 ? .white : .surface,
-                               text: next == nil && queued == 0 ? .black : .white) { model.closeDeck() }
+                    let isOnly = next == nil && queued == 0 && open.isEmpty
+                    wideButton("Done", fill: isOnly ? .white : .surface, text: isOnly ? .black : .white) { model.closeDeck() }
                         .accessibilityIdentifier("finishedClose")
                 }
                 .padding(.top, 8)

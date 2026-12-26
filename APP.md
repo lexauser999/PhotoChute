@@ -97,7 +97,7 @@ From top to bottom: close button, title with position, trash button; date line w
 | D11 | Videos | Play automatically without sound, and repeat. The next video is prepared ahead, so it starts at once. If autoplay is switched off in iOS, a tap starts them. Play/pause, position slider, sound button |
 | D12 | Live Photos | Show a short glimpse of movement. Hold the photo or tap **Live** to play in full |
 | D13 | iCloud | Photos load on their own, with a note while only a preview is there. Photos are requested at screen size, not full size. If one fails, a **Try again** button appears. Videos load on their own too, also over mobile data if Photos allows that, and start before all of it has arrived. In Low Data Mode a video in iCloud waits for a tap |
-| D14 | The end | "June 2025 is done", with how many were kept and how many are in the trash. Offers the next older month that isn't finished, the trash if something of this set is in it, and Done. Only Undo stays below, since nothing is left to decide |
+| D14 | The end | "June 2025 is done", with how many were kept and how many are in the trash. Offers the next older month that isn't finished, the trash if something of this set is in it, and Done. Only Undo stays below. If you jumped ahead, it says how many are not decided yet, and **Go to what's left** takes you to the first of them |
 
 **How a swipe is judged**
 

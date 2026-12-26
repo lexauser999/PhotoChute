@@ -138,7 +138,11 @@ final class PhotoChuteUITests: XCTestCase {
         app.buttons["queue"].tap()
         XCTAssertTrue(app.buttons["finishedChute"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.buttons["finishedChute"].label.contains("1 item"))
+        // Jumping ahead left some undecided, so the month isn't done.
+        XCTAssertTrue(app.staticTexts["finishedSummary"].label.contains("\(total - 2) not decided"), app.staticTexts["finishedSummary"].label)
         snapshot("3-month-end")
+        app.buttons["finishedOpen"].tap()
+        expect(2, chute: 1)
         app.buttons["undo"].tap()
         expect(total, chute: 0)
 
@@ -422,6 +426,8 @@ final class PhotoChuteUITests: XCTestCase {
         XCTAssertTrue(app.buttons["shrink-still"].waitForExistence(timeout: 20), app.debugDescription)
         snapshot("12-still")
         app.buttons["shrink-still"].tap()
+        // The ring can't be asked about while the sheet is still on its way out.
+        sleep(2)
         let finished = expectation(for: NSPredicate(format: "value == 'Finished'"), evaluatedWith: shrinks)
         wait(for: [finished], timeout: 60)
         XCTAssertEqual(number(in: chuteButton.label), 1)

@@ -365,12 +365,20 @@ struct FileSizeText: View {
     let item: Item
     var isPill = false
     var icon: String?
+    /// Makes it a button, once there is something to read on it.
+    var onTap: (() -> Void)?
     @State private var known: (id: String, bytes: Int64)?
 
     var body: some View {
         let text = known.flatMap { $0.id == item.id ? sizeText($0.bytes) : nil }
         ZStack {
-            if let text { if isPill { Pill(text: text, icon: icon) } else { Text(text) } } else { Color.clear.frame(width: 1, height: 1) }
+            if let text {
+                if isPill {
+                    PillButton(action: onTap, id: "sizePill", hint: "Shows how much smaller it could be") { Pill(text: text, icon: icon) }
+                } else {
+                    Text(text)
+                }
+            } else { Color.clear.frame(width: 1, height: 1) }
         }
         .task(id: item.id) {
             let bytes = await SizeIndex.shared.sizes(of: [item.asset])[item.id]
@@ -394,15 +402,14 @@ struct FactPills: View {
         HStack(spacing: 6) {
             let isQueued = model.isQueued(item.id)
             if isQueued {
-                button(onTrash, id: "inTrash", hint: "Takes it out of the trash") { Pill(text: "In trash", isQueued: true, icon: onTrash == nil ? nil : "arrow.uturn.backward") }
+                PillButton(action: onTrash, id: "inTrash", hint: "Takes it out of the trash") { Pill(text: "In trash", isQueued: true, icon: onTrash == nil ? nil : "arrow.uturn.backward") }
             }
             let canShrink = onShrink != nil && item.info.kind != .photo && !isQueued
-            button(canShrink ? onShrink : nil, id: "sizePill", hint: "Shows how much smaller it could be") {
-                FileSizeText(item: item, isPill: true, icon: canShrink
-                    ? item.info.kind == .video ? "arrow.down.right.and.arrow.up.left" : "livephoto.slash" : nil)
-            }
+            FileSizeText(item: item, isPill: true, icon: canShrink
+                ? item.info.kind == .video ? "arrow.down.right.and.arrow.up.left" : "livephoto.slash" : nil,
+                onTap: canShrink ? onShrink : nil)
             if item.info.isBurst {
-                button(onBurst, id: "burstPill", hint: "Shows its frames") {
+                PillButton(action: onBurst, id: "burstPill", hint: "Shows its frames") {
                     Pill(text: frames.flatMap { $0.id == item.id ? "Burst · \($0.count.formatted())" : nil } ?? "Burst",
                          icon: onBurst == nil ? nil : "chevron.right")
                 }
@@ -418,11 +425,16 @@ struct FactPills: View {
         // Larger text would push the photo off the screen.
         .dynamicTypeSize(...DynamicTypeSize.xLarge)
     }
+}
 
-    /// Easier to hit than it looks.
-    @ViewBuilder private func button<Label: View>(
-        _ action: (() -> Void)?, id: String, hint: String, @ViewBuilder label: () -> Label
-    ) -> some View {
+/// A label that can be tapped if there is something to do. Easier to hit than it looks.
+private struct PillButton<Label: View>: View {
+    let action: (() -> Void)?
+    let id: String
+    let hint: String
+    @ViewBuilder let label: () -> Label
+
+    var body: some View {
         if let action {
             Button(action: action) { label().padding(.vertical, 10).contentShape(Rectangle()) }
                 .buttonStyle(.plain).padding(.vertical, -10)

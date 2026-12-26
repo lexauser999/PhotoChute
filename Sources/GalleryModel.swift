@@ -277,6 +277,9 @@ final class GalleryModel: NSObject, ObservableObject {
     var previous: Item? { item(deck?.previous(isQueued: state.isQueued)) }
 
     /// How many items of the deck starting over would forget.
+    /// What was passed over by jumping ahead.
+    var openInDeck: [String] { deck?.ids.filter { !state.isDone($0) } ?? [] }
+
     var keptInDeck: Int { deck?.ids.filter { state.reviewed.contains($0) && !state.isQueued($0) }.count ?? 0 }
 
     /// Forgets what was kept in here and goes to the start. The trash stays as it is.
