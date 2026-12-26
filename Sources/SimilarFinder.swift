@@ -1,0 +1,225 @@
+import Photos
+import UIKit
+import Vision
+
+/// Finds photos that look alike among those taken close together. Everything happens on the phone.
+@MainActor
+final class SimilarFinder: ObservableObject {
+    /// The newest first.
+    @Published private(set) var groups: [SimilarGroup] = []
+    @Published private(set) var progress: (done: Int, total: Int)?
+    /// Waits for the iPhone to cool down.
+    @Published private(set) var isPaused = false
+
+    /// Set by the model that owns this.
+    weak var model: GalleryModel?
+    private var task: Task<Void, Never>?
+    private var version: Int?
+    private let scanner = SimilarScanner()
+
+    var hasFinished: Bool { version != nil }
+
+    /// Does nothing if the library hasn't changed since the last time. Known photos aren't looked at again.
+    func start() {
+        guard let model, task == nil, version != model.version else { return }
+        let current = model.version
+        let infos = model.items.map(\.info)
+        task = Task(priority: .utility) {
+            let runs = await Task.detached(priority: .utility) { Similar.runs(in: infos) }.value
+            let total = runs.reduce(0) { $0 + $1.count }
+            // Groups from the last time stay in view while they are being checked.
+            let isFirst = groups.isEmpty
+            var found: [SimilarGroup] = []
+            var done = 0
+            var shown = Date()
+            progress = (0, total)
+            for run in runs {
+                await waitUntilCool()
+                found += await scanner.groups(in: run.compactMap { model.item($0.id)?.asset }).reversed()
+                done += run.count
+                if Date().timeIntervalSince(shown) > 0.5 {
+                    shown = Date()
+                    progress = (done, total)
+                    if isFirst { groups = found }
+                }
+            }
+            await scanner.store()
+            groups = found
+            progress = nil
+            version = current
+            task = nil
+            // Something may have been added in the meantime.
+            if model.version != current { start() }
+        }
+    }
+
+    private func waitUntilCool() async {
+        while [.serious, .critical].contains(ProcessInfo.processInfo.thermalState) {
+            isPaused = true
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+        }
+        if isPaused { isPaused = false }
+    }
+}
+
+/// Does the looking, one photo at a time and away from the screen.
+private actor SimilarScanner {
+    /// Results by photos and their dates of change, so only new or edited ones are looked at again.
+    private var known: [String: [SimilarGroup]] = [:]
+    private var used: Set<String> = []
+    private var isLoaded = false
+    private var unsaved = 0
+    private let url = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("similar.json")
+    /// Raised whenever the rules below change.
+    private static let edition = 1
+    /// Others use 0.30 to 0.40 for this kind of comparison. Apple gives no number.
+    private static let limit = 0.35
+
+    func groups(in assets: [PHAsset]) -> [SimilarGroup] {
+        if !isLoaded {
+            isLoaded = true
+            known = (try? JSONDecoder().decode([String: [SimilarGroup]].self, from: Data(contentsOf: url))) ?? [:]
+        }
+        guard assets.count > 1 else { return [] }
+        let key = Self.key(assets)
+        used.insert(key)
+        if let groups = known[key] { return groups }
+
+        var grouper = Similar.Grouper<VNFeaturePrintObservation>(limit: Self.limit) { a, b in
+            var distance: Float = 0
+            return (try? a.computeDistance(&distance, to: b)).map { Double(distance) }
+        }
+        for asset in assets {
+            guard let date = asset.creationDate, let print = autoreleasepool(invoking: { Self.print(of: asset) }) else { continue }
+            grouper.add(asset.localIdentifier, print, at: date)
+        }
+        let byID = Dictionary(assets.map { ($0.localIdentifier, $0) }, uniquingKeysWith: { first, _ in first })
+        let groups = grouper.finish().map { ids in
+            SimilarGroup(ids: ids, best: Self.best(of: ids.compactMap { byID[$0] }))
+        }.sorted { (byID[$0.id]?.creationDate ?? .distantPast) < (byID[$1.id]?.creationDate ?? .distantPast) }
+        known[key] = groups
+        unsaved += 1
+        if unsaved >= 200 { write() }
+        return groups
+    }
+
+    /// After everything was looked at. Drops what belongs to photos that are gone.
+    func store() {
+        guard isLoaded, unsaved > 0 || used.count < known.count else { return }
+        known = known.filter { used.contains($0.key) }
+        used = []
+        write()
+    }
+
+    private func write() {
+        unsaved = 0
+        try? JSONEncoder().encode(known).write(to: url, options: .atomic)
+    }
+
+    /// The same on every launch, which Swift's own hash values are not.
+    private static func key(_ assets: [PHAsset]) -> String {
+        var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+        func add(_ text: String) { for byte in text.utf8 { hash = (hash ^ UInt64(byte)) &* 0x100_0000_01b3 } }
+        for asset in assets { add("\(asset.localIdentifier)@\(asset.modificationDate?.timeIntervalSince1970 ?? 0);") }
+        return "\(edition)-\(assets.count)-\(hash)"
+    }
+
+    // MARK: One photo
+
+    /// Whatever is on the phone. Nothing is downloaded for this.
+    private static func image(of asset: PHAsset, side: CGFloat) -> UIImage? {
+        let options = PHImageRequestOptions()
+        options.isSynchronous = true
+        options.isNetworkAccessAllowed = false
+        options.deliveryMode = .highQualityFormat
+        options.resizeMode = .fast
+        var result: UIImage?
+        PHImageManager.default().requestImage(
+            for: asset, targetSize: CGSize(width: side, height: side), contentMode: .aspectFit, options: options
+        ) { image, _ in result = image }
+        return result
+    }
+
+    private static func handler(for image: UIImage) -> VNImageRequestHandler? {
+        guard let bitmap = image.cgImage else { return nil }
+        let way: CGImagePropertyOrientation
+        switch image.imageOrientation {
+        case .up: way = .up
+        case .down: way = .down
+        case .left: way = .left
+        case .right: way = .right
+        case .upMirrored: way = .upMirrored
+        case .downMirrored: way = .downMirrored
+        case .leftMirrored: way = .leftMirrored
+        case .rightMirrored: way = .rightMirrored
+        @unknown default: way = .up
+        }
+        return VNImageRequestHandler(cgImage: bitmap, orientation: way)
+    }
+
+    /// The simulator has none of the chips that Vision prefers.
+    private static func prepare(_ request: VNRequest) {
+        #if targetEnvironment(simulator)
+        let cpu = MLComputeDevice.allComputeDevices.first { if case .cpu = $0 { return true } else { return false } }
+        if let cpu { request.setComputeDevice(cpu, for: .main) }
+        #endif
+    }
+
+    /// Describes what is in the picture, so that two of them can be compared.
+    private static func print(of asset: PHAsset) -> VNFeaturePrintObservation? {
+        guard let image = image(of: asset, side: 300), let handler = handler(for: image) else { return nil }
+        let request = VNGenerateImageFeaturePrintRequest()
+        // Fixed, because results of different revisions can't be compared.
+        request.revision = VNGenerateImageFeaturePrintRequestRevision2
+        request.imageCropAndScaleOption = .scaleFill
+        prepare(request)
+        try? handler.perform([request])
+        return request.results?.first
+    }
+
+    /// Only for photos that are on the phone in good quality. A small preview would look sharp whatever it shows.
+    private static func best(of assets: [PHAsset]) -> String? {
+        var photos: [(id: String, quality: Similar.Quality)] = []
+        var faceCounts: Set<Int> = []
+        for asset in assets {
+            let result: (Similar.Quality, Int)? = autoreleasepool {
+                let wanted = min(1000, max(asset.pixelWidth, asset.pixelHeight))
+                guard let image = image(of: asset, side: 1000), let bitmap = image.cgImage,
+                      Double(max(bitmap.width, bitmap.height)) >= 0.7 * Double(wanted) else { return nil }
+                let faces = VNDetectFaceCaptureQualityRequest()
+                let beauty = VNCalculateImageAestheticsScoresRequest()
+                prepare(faces)
+                prepare(beauty)
+                // One by one, since one that fails would take the other with it.
+                try? handler(for: image)?.perform([faces])
+                try? handler(for: image)?.perform([beauty])
+                let marks = (faces.results ?? []).compactMap { $0.faceCaptureQuality.map(Double.init) }
+                return (Similar.Quality(
+                    sharpness: sharpness(of: bitmap), faces: marks.min(),
+                    beauty: beauty.results?.first.map { Double($0.overallScore) }), marks.count)
+            }
+            guard let result else { return nil }
+            photos.append((asset.localIdentifier, result.0))
+            faceCounts.insert(result.1)
+        }
+        // With different numbers of people, faces can't be compared.
+        if faceCounts.count > 1 { for index in photos.indices { photos[index].quality.faces = nil } }
+        return Similar.best(of: photos)
+    }
+
+    private static func sharpness(of image: CGImage) -> Double {
+        let scale = 512 / Double(max(image.width, image.height))
+        let width = max(1, Int(Double(image.width) * scale)), height = max(1, Int(Double(image.height) * scale))
+        var grey = [UInt8](repeating: 0, count: width * height)
+        let isDrawn = grey.withUnsafeMutableBytes { bytes -> Bool in
+            guard let context = CGContext(
+                data: bytes.baseAddress, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width,
+                space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return false }
+            context.interpolationQuality = .high
+            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        return isDrawn ? Similar.sharpness(grey, width: width, height: height) : 0
+    }
+}

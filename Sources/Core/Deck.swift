@@ -2,6 +2,7 @@ import Foundation
 
 /// Everything in a scope, in a fixed order, and the place reached in it.
 /// Items already in the chute are skipped, unless someone goes to one on purpose.
+/// Whoever calls says what to skip, since kept items can be skipped as well.
 struct Deck {
     typealias Test = (String) -> Bool
 
@@ -9,8 +10,9 @@ struct Deck {
     struct Action: Equatable {
         let id: String
         let wasQueued: Bool
-        /// How far the month had been reviewed before.
-        var place: Date?
+        var wasReviewed = false
+        /// What was decided. If something else changed it since, undo leaves that alone.
+        var isQueued = false
     }
 
     let scope: Scope
@@ -24,13 +26,13 @@ struct Deck {
     /// Someone picked the item to start with.
     let startsAtChoice: Bool
 
-    init(scope: Scope, ids: [String], isReversed: Bool = false, from first: String? = nil, isQueued: Test) {
+    init(scope: Scope, ids: [String], isReversed: Bool = false, from first: String? = nil, isSkipped: Test) {
         self.scope = scope
         self.ids = isReversed ? ids.reversed() : ids
         self.isReversed = isReversed
         startsAtChoice = first != nil
         let all = self.ids
-        position = first.flatMap { all.firstIndex(of: $0) } ?? all.firstIndex { !isQueued($0) } ?? all.count
+        position = first.flatMap { all.firstIndex(of: $0) } ?? all.firstIndex { !isSkipped($0) } ?? all.count
     }
 
     var current: String? { position < ids.count ? ids[position] : nil }
@@ -38,27 +40,32 @@ struct Deck {
     var previous: String? { trail.last ?? (position > 0 ? ids[position - 1] : nil) }
     var hasMoved: Bool { !trail.isEmpty || !actions.isEmpty }
 
-    /// Whether everything before the current item is done, so that a place can be kept here.
-    /// After a jump over undecided items it isn't.
-    func followsOn(isDone: Test) -> Bool { ids[..<position].allSatisfy(isDone) }
+    /// The first item that is still open, if something further back is already done.
+    /// Works in any order, and also after jumping around.
+    func resumePoint(isDone: Test) -> Int? {
+        guard let index = ids.firstIndex(where: { !isDone($0) }), index > 0, index != position else { return nil }
+        return index
+    }
 
     /// The current item and the ones that follow it.
-    func upcoming(_ count: Int, isQueued: Test) -> [String] {
+    func upcoming(_ count: Int, isSkipped: Test) -> [String] {
         guard let current else { return [] }
         var found = [current]
         for id in ids[(position + 1)...] {
             if found.count >= count { break }
-            if !isQueued(id) { found.append(id) }
+            if !isSkipped(id) { found.append(id) }
         }
         return found
     }
 
-    /// Call after the decision has been made, so that `isQueued` already includes it.
-    mutating func advance(wasQueued: Bool, place: Date? = nil, isQueued: Test) {
+    /// Call after the decision has been made, so that `isSkipped` already includes it.
+    mutating func advance(
+        wasQueued: Bool, wasReviewed: Bool = false, isQueued: Bool = false, isSkipped: Test
+    ) {
         guard let current else { return }
-        actions.append(Action(id: current, wasQueued: wasQueued, place: place))
+        actions.append(Action(id: current, wasQueued: wasQueued, wasReviewed: wasReviewed, isQueued: isQueued))
         trail.append(current)
-        position = ids[(position + 1)...].firstIndex { !isQueued($0) } ?? ids.count
+        position = ids[(position + 1)...].firstIndex { !isSkipped($0) } ?? ids.count
     }
 
     /// Only looks back. No decision changes.
@@ -90,12 +97,12 @@ struct Deck {
     }
 
     /// Drops items that have left the library.
-    mutating func keepOnly(_ exists: Test, isQueued: Test) {
+    mutating func keepOnly(_ exists: Test, isSkipped: Test) {
         let isCurrentGone = current.map { !exists($0) } ?? false
         position = ids[..<position].filter(exists).count
         ids = ids.filter(exists)
         trail = trail.filter(exists)
         actions = actions.filter { exists($0.id) }
-        if isCurrentGone { position = ids[position...].firstIndex { !isQueued($0) } ?? ids.count }
+        if isCurrentGone { position = ids[position...].firstIndex { !isSkipped($0) } ?? ids.count }
     }
 }

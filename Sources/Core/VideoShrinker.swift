@@ -14,7 +14,7 @@ struct VideoFacts: Equatable {
 }
 
 struct ShrinkPlan: Equatable, Identifiable {
-    enum Level: String, CaseIterable { case light, balanced, strong }
+    enum Level: String, CaseIterable, Codable { case light, balanced, strong }
 
     let level: Level
     let width: Int
@@ -27,6 +27,8 @@ struct ShrinkPlan: Equatable, Identifiable {
     /// Only plans that save at least a fifth. A video that is already compact gets none,
     /// because squeezing it again would mostly cost quality.
     static func all(for facts: VideoFacts) -> [ShrinkPlan] {
+        // A damaged file can have no proper length.
+        guard facts.seconds.isFinite, facts.seconds > 0, facts.width > 1, facts.height > 1 else { return [] }
         var plans: [ShrinkPlan] = []
         for level in Level.allCases {
             let short = Double(min(facts.width, facts.height))
@@ -51,18 +53,28 @@ struct ShrinkPlan: Equatable, Identifiable {
         }
         return plans
     }
+
+    /// The level someone asked for, or a gentler one if the file turned out different than expected.
+    /// Never a stronger one, because the original goes to the trash afterwards.
+    static func plan(_ level: Level, for facts: VideoFacts) -> ShrinkPlan? {
+        let order = Level.allCases
+        return all(for: facts).last { order.firstIndex(of: $0.level)! <= order.firstIndex(of: level)! }
+    }
 }
 
 /// Encodes a video again in HEVC. The sound is copied as it is, and the date, place and camera
 /// details move along. Frame rate, rotation and HDR colours stay the same.
 enum VideoShrinker {
-    enum Failure: Error { case noPicture, stereo, notSmaller, incomplete }
+    enum Failure: Error { case noPicture, stereo, log, notSmaller, incomplete }
 
     static func facts(of asset: AVAsset, bytes: Int64) async throws -> VideoFacts {
         guard let picture = try await asset.loadTracks(withMediaType: .video).first else { throw Failure.noPicture }
-        if #available(iOS 17, macOS 14, *) {
-            // Only one of the two eyes would survive.
-            if try await picture.load(.mediaCharacteristics).contains(.containsStereoMultiviewVideo) { throw Failure.stereo }
+        // Only one of the two eyes would survive.
+        if try await picture.load(.mediaCharacteristics).contains(.containsStereoMultiviewVideo) { throw Failure.stereo }
+        for format in try await picture.load(.formatDescriptions) {
+            // Log video is for editing, and its colours can't be passed on here.
+            let extensions = CMFormatDescriptionGetExtensions(format) as? [String: Any]
+            if extensions?[kCMFormatDescriptionExtension_LogTransferFunction as String] != nil { throw Failure.log }
         }
         let (size, rate) = try await picture.load(.naturalSize, .nominalFrameRate)
         var other = 0.0
@@ -98,8 +110,12 @@ enum VideoShrinker {
         let writer = try AVAssetWriter(outputURL: url, fileType: type)
         writer.metadata = try await asset.load(.metadata)
 
-        let (formats, transform, timescale) = try await picture.load(
-            .formatDescriptions, .preferredTransform, .naturalTimeScale)
+        let (formats, turn, timescale, notes) = try await picture.load(
+            .formatDescriptions, .preferredTransform, .naturalTimeScale, .metadata)
+        // Turning a picture also moves it back into view, by as much as it is wide or high.
+        var transform = turn
+        transform.tx *= CGFloat(plan.width) / CGFloat(max(1, facts.width))
+        transform.ty *= CGFloat(plan.height) / CGFloat(max(1, facts.height))
         let extensions = formats.first.flatMap { CMFormatDescriptionGetExtensions($0) as? [String: Any] } ?? [:]
         func value(_ key: CFString) -> String? { extensions[key as String] as? String }
         let curve = value(kCMFormatDescriptionExtension_TransferFunction)
@@ -111,17 +127,18 @@ enum VideoShrinker {
                 ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
         ])
         source.alwaysCopiesSampleData = false
+        var compression: [String: Any] = [
+            AVVideoAverageBitRateKey: plan.bitrate,
+            AVVideoExpectedSourceFrameRateKey: Int(max(1, facts.framesPerSecond.rounded())),
+            AVVideoProfileLevelKey: isDeep
+                ? kVTProfileLevel_HEVC_Main10_AutoLevel as String : kVTProfileLevel_HEVC_Main_AutoLevel as String,
+        ]
         var settings: [String: Any] = [
             AVVideoCodecKey: AVVideoCodecType.hevc,
             AVVideoWidthKey: plan.width,
             AVVideoHeightKey: plan.height,
             AVVideoScalingModeKey: AVVideoScalingModeResize,
-            AVVideoCompressionPropertiesKey: [
-                AVVideoAverageBitRateKey: plan.bitrate,
-                AVVideoExpectedSourceFrameRateKey: Int(max(1, facts.framesPerSecond.rounded())),
-                AVVideoProfileLevelKey: isDeep
-                    ? kVTProfileLevel_HEVC_Main10_AutoLevel as String : kVTProfileLevel_HEVC_Main_AutoLevel as String,
-            ] as [String: Any],
+            AVVideoCompressionPropertiesKey: compression,
         ]
         // Without these, HDR colours would look washed out.
         if let primaries = value(kCMFormatDescriptionExtension_ColorPrimaries), let curve,
@@ -130,8 +147,17 @@ enum VideoShrinker {
                 AVVideoColorPrimariesKey: primaries, AVVideoTransferFunctionKey: curve, AVVideoYCbCrMatrixKey: matrix,
             ]
         }
+        if isDeep {
+            // Asks for the brightness details that Dolby Vision keeps for every frame, where the encoder can.
+            compression[kVTCompressionPropertyKey_HDRMetadataInsertionMode as String] = kVTHDRMetadataInsertionMode_Auto as String
+            var richer = settings
+            richer[AVVideoCompressionPropertiesKey] = compression
+            if writer.canApply(outputSettings: richer, forMediaType: .video) { settings = richer }
+        }
         guard writer.canApply(outputSettings: settings, forMediaType: .video) else { throw Failure.incomplete }
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
+        // Lens details are kept with the picture, not with the file.
+        input.metadata = notes
         input.transform = transform
         input.mediaTimeScale = timescale
         var pairs = [(input, source)]
@@ -156,14 +182,13 @@ enum VideoShrinker {
             throw reader.error ?? Failure.incomplete
         }
         writer.startSession(atSourceTime: .zero)
+        let stop = Flag()
         await withTaskCancellationHandler {
-            await copy(pairs, writer: writer, seconds: facts.seconds, progress: progress)
-        } onCancel: {
-            // Ends every stream, so copying stops by itself.
-            reader.cancelReading()
-        }
+            await copy(pairs, writer: writer, seconds: facts.seconds, stop: stop, progress: progress)
+        } onCancel: { stop.set() }
         if Task.isCancelled || reader.status != .completed || writer.status != .writing {
             let error = Task.isCancelled ? CancellationError() : writer.error ?? reader.error ?? Failure.incomplete
+            // Nothing reads any more by now, so this can't pull the rug from under a stream.
             reader.cancelReading()
             writer.cancelWriting()
             throw error
@@ -175,29 +200,52 @@ enum VideoShrinker {
     /// Picture and sound each at their own pace, since the writer decides which one it needs next.
     private static func copy(
         _ pairs: [(AVAssetWriterInput, AVAssetReaderTrackOutput)], writer: AVAssetWriter, seconds: Double,
-        progress: @escaping @Sendable (Double) -> Void
+        stop: Flag, progress: @escaping @Sendable (Double) -> Void
     ) async {
+        let queues = pairs.indices.map { DispatchQueue(label: "shrink-\($0)", qos: .utility) }
+        let watch = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "shrink-watch", qos: .utility))
         await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
             let open = OpenStreams(pairs.count) { done.resume() }
+            // After a failure, or when it was stopped, the writer may never ask for anything again.
+            // Each stream is then closed on its own queue, so never in the middle of reading.
+            watch.setEventHandler {
+                guard stop.isSet || writer.status != .writing else { return }
+                stop.set()
+                for (index, queue) in queues.enumerated() { queue.async { open.close(index) } }
+            }
+            watch.schedule(deadline: .now() + 0.2, repeating: 0.2)
+            watch.resume()
             for (index, (input, output)) in pairs.enumerated() {
-                input.requestMediaDataWhenReady(on: DispatchQueue(label: "shrink-\(index)", qos: .utility)) {
-                    while input.isReadyForMoreMediaData {
+                var shown = 0.0
+                input.requestMediaDataWhenReady(on: queues[index]) {
+                    while !stop.isSet, open.contains(index), input.isReadyForMoreMediaData {
                         let hasMore: Bool = autoreleasepool {
                             guard writer.status == .writing, let sample = output.copyNextSampleBuffer() else { return false }
                             if index == 0, seconds > 0 {
-                                progress(min(1, CMSampleBufferGetPresentationTimeStamp(sample).seconds / seconds))
+                                let share = min(1, CMSampleBufferGetPresentationTimeStamp(sample).seconds / seconds)
+                                if share - shown > 0.01 {
+                                    shown = share
+                                    progress(share)
+                                }
                             }
                             return input.append(sample)
                         }
                         guard !hasMore else { continue }
                         if writer.status == .writing { input.markAsFinished() }
-                        // After a failure the writer never asks the other streams again.
-                        open.close(index, all: writer.status != .writing)
-                        return
+                        open.close(index)
                     }
                 }
             }
         }
+        watch.cancel()
+    }
+
+    /// Set once, from any thread.
+    private final class Flag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = false
+        var isSet: Bool { lock.withLock { value } }
+        func set() { lock.withLock { value = true } }
     }
 
     /// Calls back once, when nothing is left to copy.
@@ -211,12 +259,15 @@ enum VideoShrinker {
             self.whenDone = whenDone
         }
 
-        func close(_ index: Int, all: Bool) {
-            lock.lock()
-            if all { open = [] } else { open.remove(index) }
-            let done = open.isEmpty ? whenDone : nil
-            if done != nil { whenDone = nil }
-            lock.unlock()
+        func contains(_ index: Int) -> Bool { lock.withLock { open.contains(index) } }
+
+        func close(_ index: Int) {
+            let done: (() -> Void)? = lock.withLock {
+                open.remove(index)
+                guard open.isEmpty else { return nil }
+                defer { whenDone = nil }
+                return whenDone
+            }
             done?()
         }
     }
@@ -225,10 +276,17 @@ enum VideoShrinker {
     private static func check(_ url: URL, against original: AVAsset, facts: VideoFacts) async throws {
         let result = AVURLAsset(url: url)
         let seconds = try await result.load(.duration).seconds
-        let pictures = try await result.loadTracks(withMediaType: .video).count
+        let pictures = try await result.loadTracks(withMediaType: .video)
         let sounds = try await result.loadTracks(withMediaType: .audio).count
         let wanted = try await original.loadTracks(withMediaType: .audio).count
-        guard pictures == 1, sounds == wanted, abs(seconds - facts.seconds) < 0.5 else { throw Failure.incomplete }
+        guard let picture = pictures.first, pictures.count == 1, sounds == wanted, abs(seconds - facts.seconds) < 0.5 else {
+            throw Failure.incomplete
+        }
+        // Complete sound could hide that the picture ends early.
+        if let old = try await original.loadTracks(withMediaType: .video).first {
+            let length = (try await old.load(.timeRange).duration.seconds, try await picture.load(.timeRange).duration.seconds)
+            guard length.0 - length.1 < 0.5 else { throw Failure.incomplete }
+        }
         let bytes = try FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int64 ?? .max
         guard Double(bytes) < 0.95 * Double(facts.bytes) else { throw Failure.notSmaller }
     }

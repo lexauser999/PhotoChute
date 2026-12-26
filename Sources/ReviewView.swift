@@ -18,7 +18,7 @@ struct ReviewView: View {
                     if model.isLimited { limited }
                     quickPicks
                     if let latest = months.first {
-                        covers(latest)
+                        covers(latest, started: model.startedMonth(in: months))
                     } else {
                         EmptyNote(
                             icon: "photo.on.rectangle", title: "No photos yet",
@@ -26,6 +26,7 @@ struct ReviewView: View {
                     }
                     ForEach(years.keys.sorted(by: >), id: \.self) { year in
                         Text(year == 0 ? "No date" : String(year)).font(.title2.bold()).padding(.top, 16)
+                            .accessibilityAddTraits(.isHeader)
                         LazyVGrid(columns: columns, spacing: 10) {
                             // January first, as on a calendar.
                             ForEach((years[year] ?? []).reversed()) { monthTile($0) }
@@ -43,45 +44,47 @@ struct ReviewView: View {
 
     // MARK: Large covers
 
-    /// The newest photos first, and then the month they belong to.
-    private func covers(_ latest: GalleryModel.MonthSummary) -> some View {
+    /// The newest photos first, and then the month that was left halfway.
+    private func covers(_ latest: GalleryModel.MonthSummary, started: GalleryModel.MonthSummary?) -> some View {
         let recent = model.targetCount(.recent)
+        let isNew = latest.newestDate.map { Recent.isThisWeek($0, now: Date()) } ?? false
+        // A little narrower than the screen if there is a second one, so that it shows.
+        let width = UIScreen.main.bounds.width - (started == nil || recent == 0 ? 32 : 46)
         return ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 12) {
                 if recent > 0 {
-                    let date = latest.newestDate
                     cover(
-                        "Recents",
-                        text: "\(date.map { Recent.isThisWeek($0, now: Date()) } ?? false ? "This week" : "Last photos")  ·  \(itemCount(recent))",
-                        asset: latest.newest, id: "recents") { model.review(.recent) }
+                        "Recents", text: "\(isNew ? "This week" : "Newest photos")  ·  \(itemCount(recent))",
+                        asset: latest.newest, width: width, id: "recents") { model.review(.recent) }
                 }
-                // The tiles below start on the first day of a month. This one starts with the last.
-                cover(
-                    latest.month.title, text: "\(itemCount(latest.total)), newest first",
-                    asset: latest.cover, id: "latestMonth") { model.review(.month(latest.month), isReversed: true) }
+                if let started {
+                    cover(
+                        "Continue \(started.month.title)",
+                        text: "\(started.done.formatted()) of \(started.total.formatted()) reviewed",
+                        asset: started.cover, width: width, id: "continue") { model.resume(started.month) }
+                }
             }
-            .snapTargets()
+            .scrollTargetLayout()
             .padding(.horizontal, 16)
         }
-        .snapping()
+        .scrollTargetBehavior(.viewAligned)
         .padding(.horizontal, -16)
     }
 
     private func cover(
-        _ title: String, text: String, asset: PHAsset?, id: String, action: @escaping () -> Void
+        _ title: String, text: String, asset: PHAsset?, width: CGFloat, id: String, action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
             ThumbnailView(asset: asset, pixels: 1200)
-                // A little narrower than the screen, so the next one shows.
-                .frame(width: UIScreen.main.bounds.width - 46, height: 218)
-                .overlay {
-                    LinearGradient(colors: [.clear, .black.opacity(0.75)], startPoint: .center, endPoint: .bottom)
-                }
+                .frame(width: width, height: 218)
+                .shadedForText()
                 .overlay(alignment: .bottomLeading) {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(title).font(.title2.bold())
-                        Text(text).font(.subheadline.monospacedDigit()).opacity(0.8)
+                        Text(text).font(.subheadline.monospacedDigit())
                     }
+                    .lineLimit(1).minimumScaleFactor(0.7)
+                    .dynamicTypeSize(...DynamicTypeSize.accessibility1)
                     .padding(18)
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
@@ -96,12 +99,12 @@ struct ReviewView: View {
     private var quickPicks: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 10) {
-                pick(.random, icon: "shuffle", color: .peach, count: nil)
                 pick(.category(.onThisDay), icon: "calendar", color: .butter, count: model.summary(of: .onThisDay)?.count)
                 pick(.category(.screenshots), icon: "camera.viewfinder", color: .mint, count: model.summary(of: .screenshots)?.count)
                 pick(.longestVideos, icon: "video", color: .sky, count: model.summary(of: .videos)?.count)
-                pick(.quickSeries, icon: "square.stack.3d.up", color: .lilac, count: model.targetCount(.quickSeries))
+                pick(.similar, icon: "square.stack.3d.up", color: .lilac, count: nil)
                 pick(.shortVideos, icon: "timer", color: .rose, count: model.targetCount(.shortVideos))
+                pick(.random, icon: "shuffle", color: .aqua, count: nil)
                 pick(.all, icon: "photo.stack", color: .sand, count: model.items.count)
             }
             .padding(.horizontal, 16)
@@ -109,29 +112,30 @@ struct ReviewView: View {
         .padding(.horizontal, -16)
     }
 
-    /// Hidden when there is nothing in it. Random and All are always offered.
+    /// So that two and a half are in view, and it shows that there are more.
+    private let pickWidth = (UIScreen.main.bounds.width - 36) / 2.6
+
+    /// Hidden when there is nothing in it. Those without a count are always offered.
     @ViewBuilder private func pick(_ scope: Scope, icon: String, color: Color, count: Int?) -> some View {
-        if count ?? 0 > 0 || scope == .random || scope == .all {
-            Button { model.review(scope) } label: {
+        if count != 0 {
+            Button { if scope == .similar { path.append(scope) } else { model.review(scope) } } label: {
                 VStack(alignment: .leading, spacing: 12) {
                     Image(systemName: icon).font(.headline).frame(height: 22)
-                    Text(scope.title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                    Text(scope.title).font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.8)
                 }
                 .foregroundColor(.ink)
                 .padding(.horizontal, 13)
                 .padding(.vertical, 12)
-                .frame(minWidth: 106, minHeight: 72, alignment: .leading)
+                .frame(width: pickWidth, alignment: .leading)
+                .frame(minHeight: 72)
                 .overlay(alignment: .topTrailing) {
                     if let count {
                         Text(count.formatted()).font(.subheadline.weight(.medium).monospacedDigit())
                             .foregroundColor(.ink.opacity(0.7)).frame(height: 22).padding(.horizontal, 13).padding(.vertical, 12)
                     }
                 }
-                .background {
-                    color.overlay(LinearGradient(colors: [.clear, .black.opacity(0.12)], startPoint: .top, endPoint: .bottom))
-                }
-                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-                .fixedSize()
+                .background(color, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .dynamicTypeSize(...DynamicTypeSize.xLarge)
             }
             .buttonStyle(CardButtonStyle())
             .accessibilityElement(children: .combine)
@@ -142,21 +146,18 @@ struct ReviewView: View {
     // MARK: Months
 
     private func monthTile(_ item: GalleryModel.MonthSummary) -> some View {
-        let isFinished = item.reached >= item.total && item.reached > 0
-        return Button { model.review(.month(item.month)) } label: {
+        Button { model.review(.month(item.month)) } label: {
             ThumbnailView(asset: item.cover, pixels: 360)
                 .aspectRatio(0.75, contentMode: .fit)
-                .overlay {
-                    LinearGradient(colors: [.clear, .black.opacity(0.75)], startPoint: .center, endPoint: .bottom)
-                }
+                .shadedForText()
                 .overlay(alignment: .top) {
-                    if item.reached > 0, !isFinished {
-                        ProgressLine(done: Double(item.reached) / Double(max(1, item.total)), height: 5)
+                    if item.isStarted {
+                        ProgressLine(done: Double(item.done) / Double(max(1, item.total)), height: 5)
                             .padding(2).background(.black.opacity(0.45), in: Capsule()).padding(9)
                     }
                 }
                 .overlay(alignment: .topTrailing) {
-                    if isFinished {
+                    if item.isFinished {
                         Image(systemName: "checkmark.circle.fill")
                             .symbolRenderingMode(.palette).foregroundStyle(Color.ink, Color.kept)
                             .font(.headline).padding(8)
@@ -165,15 +166,19 @@ struct ReviewView: View {
                 .overlay(alignment: .bottomLeading) {
                     VStack(alignment: .leading, spacing: 0) {
                         Text(item.month.shortName).font(.headline)
-                        Text(item.total.formatted()).font(.subheadline.monospacedDigit()).opacity(0.8)
+                        Text(item.total.formatted()).font(.subheadline.monospacedDigit())
                     }
                     .lineLimit(1).minimumScaleFactor(0.7)
                     .padding(10)
+                    .dynamicTypeSize(...DynamicTypeSize.xLarge)
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         }
         .buttonStyle(CardButtonStyle())
         .contextMenu {
+            if item.isStarted {
+                Button { model.resume(item.month) } label: { Label("Continue", systemImage: "arrow.right") }
+            }
             Button { path.append(.month(item.month)) } label: { Label("Browse as Grid", systemImage: "square.grid.3x3") }
             Button { model.review(.month(item.month), isReversed: true) } label: {
                 Label("Newest First", systemImage: "arrow.up.arrow.down")
@@ -181,7 +186,7 @@ struct ReviewView: View {
         }
         .accessibilityLabel([
             item.month.title, itemCount(item.total),
-            isFinished ? "Finished" : item.reached > 0 ? "\(item.reached.formatted()) reviewed" : nil,
+            item.isFinished ? "Finished" : item.isStarted ? "\(item.done.formatted()) reviewed" : nil,
         ].compactMap { $0 }.joined(separator: ", "))
         .accessibilityIdentifier("month")
     }
@@ -196,16 +201,5 @@ struct ReviewView: View {
                 .padding(14).frame(maxWidth: .infinity, alignment: .leading)
         }
         .buttonStyle(TileButtonStyle())
-    }
-}
-
-private extension View {
-    /// Covers stop at their edge from iOS 17 on. Before that they scroll freely.
-    @ViewBuilder func snapTargets() -> some View {
-        if #available(iOS 17, *) { scrollTargetLayout() } else { self }
-    }
-
-    @ViewBuilder func snapping() -> some View {
-        if #available(iOS 17, *) { scrollTargetBehavior(.viewAligned) } else { self }
     }
 }

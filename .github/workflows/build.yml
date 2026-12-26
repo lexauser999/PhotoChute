@@ -80,6 +80,8 @@ jobs:
             tests: test3LibraryAndViewer test6Insights test7MakingAVideoSmaller
           - group: media
             tests: test4AlbumsAndMedia test5LivePhoto test9EmptyingTheChute
+          - group: new
+            tests: test8SimilarPhotos test8Albums test8LargeText
     steps:
       - uses: actions/checkout@v7
 

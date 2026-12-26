@@ -11,30 +11,42 @@ extension Color {
 
     // Soft tiles on the home screen, with dark text on them.
     static let ink = Color(white: 0.1)
-    static let peach = Color(red: 0.97, green: 0.79, blue: 0.70)
     static let butter = Color(red: 0.98, green: 0.90, blue: 0.62)
     static let mint = Color(red: 0.74, green: 0.89, blue: 0.79)
     static let sky = Color(red: 0.74, green: 0.83, blue: 0.97)
     static let lilac = Color(red: 0.85, green: 0.79, blue: 0.96)
     static let rose = Color(red: 0.97, green: 0.78, blue: 0.84)
+    static let aqua = Color(red: 0.69, green: 0.88, blue: 0.89)
     static let sand = Color(red: 0.90, green: 0.87, blue: 0.81)
 }
 
 extension View {
     /// Rounded letters everywhere. Presented screens don't always take this over, so they ask again.
-    @ViewBuilder func appFont() -> some View {
-        if #available(iOS 16.1, *) { fontDesign(.rounded) } else { self }
+    func appFont() -> some View { fontDesign(.rounded) }
+
+    /// Keeps white text readable on any photo, also on a white one.
+    func shadedForText() -> some View {
+        overlay {
+            LinearGradient(stops: [
+                .init(color: .clear, location: 0.2), .init(color: .black.opacity(0.6), location: 0.6),
+                .init(color: .black.opacity(0.8), location: 1),
+            ], startPoint: .top, endPoint: .bottom)
+        }
     }
 
     /// The top of a tab: a large title that stays in place, with the trash beside it.
-    func page(_ title: String, model: GalleryModel) -> some View {
+    func page<Extra: View>(
+        _ title: String, model: GalleryModel, @ViewBuilder extra: () -> Extra = { EmptyView() }
+    ) -> some View {
         safeAreaInset(edge: .top, spacing: 0) {
             HStack {
                 Text(title).font(.largeTitle.bold()).lineLimit(1).minimumScaleFactor(0.7)
                     .accessibilityAddTraits(.isHeader)
                 Spacer()
+                extra()
                 StatusButtons(model: model)
             }
+            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
             .padding(.horizontal, 16)
             .padding(.vertical, 6)
             .background(Color.canvas.ignoresSafeArea())
@@ -56,6 +68,63 @@ extension UIFont {
 extension UIColor {
     static let canvas = UIColor(Color.canvas)
     static let queued = UIColor(Color.queued)
+}
+
+/// A short message, with one thing to do about it at most.
+struct Toast: Equatable {
+    let text: String
+    let undo: (() -> Void)?
+    let key = UUID()
+
+    init(_ text: String, undo: (() -> Void)? = nil) {
+        self.text = text
+        self.undo = undo
+    }
+
+    static func == (a: Toast, b: Toast) -> Bool { a.key == b.key }
+}
+
+/// Goes away by itself, later if there is something to tap.
+struct ToastView: View {
+    @Binding var toast: Toast?
+
+    var body: some View {
+        ZStack {
+            if let toast {
+                HStack(spacing: 14) {
+                    Text(toast.text).font(.subheadline.weight(.semibold)).foregroundColor(.white)
+                        .accessibilityIdentifier("toast")
+                    if let undo = toast.undo {
+                        Button {
+                            undo()
+                            Haptics.tick()
+                            self.toast = nil
+                        } label: {
+                            Text("Undo").font(.subheadline.bold()).foregroundColor(.ink)
+                                .padding(.horizontal, 14).frame(minHeight: 34).background(.white, in: Capsule())
+                                .frame(minHeight: 44).contentShape(Rectangle())
+                        }
+                        .accessibilityIdentifier("toastUndo")
+                    }
+                }
+                .padding(.leading, 18).padding(.trailing, toast.undo == nil ? 18 : 8)
+                .frame(minHeight: 44)
+                .background(.black.opacity(0.85), in: Capsule())
+                .overlay { Capsule().strokeBorder(.white.opacity(0.15)) }
+                .padding(.horizontal, 16)
+                .transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.2), value: toast)
+        .task(id: toast?.key) {
+            guard let toast else { return }
+            UIAccessibility.post(notification: .announcement, argument: toast.text)
+            // VoiceOver takes longer to get to the button.
+            let seconds: Double = toast.undo == nil ? 1.8 : UIAccessibility.isVoiceOverRunning ? 15 : 5
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+            if !Task.isCancelled { self.toast = nil }
+        }
+    }
 }
 
 /// A raised tile that dips when pressed.
@@ -178,7 +247,7 @@ extension Category {
         case .videos: return "Videos"
         case .screenshots: return "Screenshots"
         case .livePhotos: return "Live Photos"
-        case .screenRecordings: return "Screen Recordings"
+        case .screenRecordings: return "Screen recordings"
         case .portraits: return "Portraits"
         case .panoramas: return "Panoramas"
         case .bursts: return "Bursts"
@@ -211,9 +280,9 @@ extension Scope {
         case .random: return "Random"
         case .longestVideos: return "Longest videos"
         case .largest: return "Largest files"
-        case .quickSeries: return "Taken seconds apart"
+        case .similar: return "Similar photos"
         case .oldScreenshots: return "Old screenshots"
-        case .shortVideos: return "Very short videos"
+        case .shortVideos: return "Short videos"
         case .largeVideos: return "Large videos"
         case .year(let year): return String(year)
         case .day(let month, let day): return month.dayText(day)
@@ -259,9 +328,13 @@ func durationText(_ seconds: Double) -> String {
 struct Pill: View {
     let text: String
     var isQueued = false
+    var icon: String?
 
     var body: some View {
-        Text(text)
+        HStack(spacing: 4) {
+            Text(text)
+            if let icon { Image(systemName: icon).font(.system(size: 9, weight: .bold)) }
+        }
             .font(.caption.weight(.semibold).monospacedDigit())
             .foregroundColor(.white)
             .lineLimit(1)
@@ -276,12 +349,13 @@ struct Pill: View {
 struct FileSizeText: View {
     let item: Item
     var isPill = false
+    var icon: String?
     @State private var known: (id: String, bytes: Int64)?
 
     var body: some View {
         let text = known.flatMap { $0.id == item.id ? sizeText($0.bytes) : nil }
         ZStack {
-            if let text { if isPill { Pill(text: text) } else { Text(text) } } else { Color.clear.frame(width: 1, height: 1) }
+            if let text { if isPill { Pill(text: text, icon: icon) } else { Text(text) } } else { Color.clear.frame(width: 1, height: 1) }
         }
         .task(id: item.id) {
             let bytes = await SizeIndex.shared.sizes(of: [item.asset])[item.id]
@@ -295,12 +369,21 @@ struct FileSizeText: View {
 struct FactPills: View {
     @ObservedObject var model: GalleryModel
     let item: Item
+    /// Makes the size of a video a button.
+    var onShrink: (() -> Void)?
     @State private var frames: (id: String, count: Int)?
 
     var body: some View {
         HStack(spacing: 6) {
             if model.isQueued(item.id) { Pill(text: "In trash", isQueued: true) }
-            FileSizeText(item: item, isPill: true)
+            if let onShrink, item.info.kind == .video {
+                FileSizeText(item: item, isPill: true, icon: "arrow.down.right.and.arrow.up.left")
+                    .padding(.vertical, 10).contentShape(Rectangle())
+                    .onTapGesture(perform: onShrink)
+                    .padding(.vertical, -10)
+            } else {
+                FileSizeText(item: item, isPill: true)
+            }
             if item.info.isBurst {
                 Pill(text: frames.flatMap { $0.id == item.id ? "Burst · \($0.count.formatted())" : nil } ?? "Burst")
                     .task(id: item.id) {
@@ -313,7 +396,7 @@ struct FactPills: View {
             if item.info.isPanorama { Pill(text: "Panorama") }
         }
         // Larger text would push the photo off the screen.
-        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+        .dynamicTypeSize(...DynamicTypeSize.xLarge)
     }
 }
 

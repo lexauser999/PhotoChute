@@ -56,7 +56,7 @@ struct LibraryStats {
             .sorted { ($0.1.bytes, $0.0) > ($1.1.bytes, $1.0) }
     }
 
-    init(_ infos: [MediaInfo], sizes: [String: Int64], series: Set<String> = [], now: Date = Date()) {
+    init(_ infos: [MediaInfo], sizes: [String: Int64], now: Date = Date()) {
         struct Day: Hashable { let month: Month, day: Int }
         var perYear: [Int: Total] = [:]
         var perDay: [Day: Int] = [:]
@@ -64,7 +64,6 @@ struct LibraryStats {
             let size = sizes[info.id]
             groups[Group(info), default: Total()].add(size)
             months[info.month, default: Total()].add(size)
-            if series.contains(info.id) { targets[.quickSeries, default: Total()].add(size) }
             for scope in Target.scopes(of: info, now: now) { targets[scope, default: Total()].add(size) }
             if info.kind == .video, size ?? 0 >= Target.largeVideo { targets[.largeVideos, default: Total()].add(size) }
             if info.kind == .video {
@@ -74,7 +73,9 @@ struct LibraryStats {
             perYear[info.month.year, default: Total()].add(size)
             perDay[Day(month: info.month, day: info.day), default: 0] += 1
         }
-        largest = Array(infos.filter { sizes[$0.id] != nil }.sorted { sizes[$0.id]! > sizes[$1.id]! }.prefix(5)).map(\.id)
+        // Each size is looked up once, because looking up text for every comparison is slow.
+        largest = infos.compactMap { info in sizes[info.id].map { (info.id, $0) } }
+            .sorted { $0.1 > $1.1 }.prefix(5).map(\.0)
         if let first = perYear.keys.min(), let last = perYear.keys.max() {
             // Empty years stay visible as gaps.
             years = (first...last).map { Year(year: $0, total: perYear[$0] ?? Total()) }
@@ -102,23 +103,6 @@ enum Target {
         }
         guard info.isScreenCapture, let date = info.date, now.timeIntervalSince(date) > oldAge else { return [] }
         return [.oldScreenshots]
-    }
-}
-
-/// Photos taken within seconds of each other, where usually only one is worth keeping.
-/// Uses the time alone. It makes no claim about what is in the pictures.
-enum QuickSeries {
-    static let gap: TimeInterval = 3
-
-    /// Expects items sorted by date, in either direction.
-    static func ids(in infos: [MediaInfo]) -> [String] {
-        let photos = infos.filter { $0.kind != .video && !$0.isScreenCapture && $0.date != nil }
-        func isClose(_ a: Int, _ b: Int) -> Bool {
-            guard photos.indices.contains(a), photos.indices.contains(b),
-                  let first = photos[a].date, let second = photos[b].date else { return false }
-            return abs(first.timeIntervalSince(second)) <= gap
-        }
-        return photos.indices.filter { isClose($0, $0 - 1) || isClose($0, $0 + 1) }.map { photos[$0].id }
     }
 }
 

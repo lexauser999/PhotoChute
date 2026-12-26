@@ -52,7 +52,9 @@ enum Scope: Hashable {
     case recent
     /// Everything, largest file first.
     case largest
-    case quickSeries, oldScreenshots, shortVideos, largeVideos
+    case oldScreenshots, shortVideos, largeVideos
+    /// One group of photos that look alike.
+    case similar
     case year(Int)
     case day(Month, Int)
     case month(Month)

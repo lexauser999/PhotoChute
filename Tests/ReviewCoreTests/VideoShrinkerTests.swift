@@ -19,6 +19,21 @@ final class ShrinkPlanTests: XCTestCase {
         XCTAssertEqual(levels(848, 480, 30, megabitsPerSecond: 1), [])
     }
 
+    /// A video from iCloud can turn out different than expected once it is there.
+    func testNeverStrongerThanAsked() {
+        let facts = VideoFacts(
+            width: 1920, height: 1080, framesPerSecond: 60, seconds: 60, bytes: Int64(11_200_000 * 60 / 8), otherRate: 200_000)
+        XCTAssertFalse(ShrinkPlan.all(for: facts).contains { $0.level == .light }, "High quality isn't worth it here")
+        XCTAssertNil(ShrinkPlan.plan(.light, for: facts))
+        XCTAssertEqual(ShrinkPlan.plan(.strong, for: facts)?.level, .strong)
+        // Already 720p, so the strongest one falls back to the middle one.
+        let small = VideoFacts(width: 1280, height: 720, framesPerSecond: 30, seconds: 60, bytes: 52_500_000)
+        XCTAssertEqual(ShrinkPlan.plan(.strong, for: small)?.level, .balanced)
+        for seconds in [Double.nan, .infinity, 0] {
+            XCTAssertTrue(ShrinkPlan.all(for: VideoFacts(width: 1920, height: 1080, framesPerSecond: 30, seconds: seconds, bytes: 9)).isEmpty)
+        }
+    }
+
     func testSizes() throws {
         let facts = VideoFacts(width: 3840, height: 2160, framesPerSecond: 30, seconds: 10, bytes: 100_000_000)
         let plans = ShrinkPlan.all(for: facts)
@@ -98,6 +113,10 @@ final class VideoShrinkerTests: XCTestCase {
         let turns = (try await old.load(.preferredTransform), try await new.load(.preferredTransform))
         XCTAssertEqual(turns.0.b, turns.1.b)
         XCTAssertNotEqual(turns.1.b, 0, "The test clip is turned")
+        // Turned upright, the smaller picture has to start at zero again.
+        let seen = CGRect(x: 0, y: 0, width: plan.width, height: plan.height).applying(turns.1)
+        XCTAssertEqual(seen.minX, 0, accuracy: 1)
+        XCTAssertEqual(seen.minY, 0, accuracy: 1)
         let stored = try await new.load(.naturalSize)
         XCTAssertEqual(stored, CGSize(width: plan.width, height: plan.height))
         let format = try await new.load(.formatDescriptions).first
@@ -124,5 +143,25 @@ final class VideoShrinkerTests: XCTestCase {
             XCTFail("It should have stopped")
         } catch {}
         XCTAssertFalse(FileManager.default.fileExists(atPath: target.path))
+    }
+
+    /// Stopped while frames are being read and written, again and again. It must neither hang nor crash.
+    func testStoppingInTheMiddle() async throws {
+        let source = AVURLAsset(url: here.deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("UITests/Media/video-big.MOV"))
+        let facts = try await VideoShrinker.facts(of: source, bytes: size(source.url))
+        let plan = try XCTUnwrap(ShrinkPlan.all(for: facts).first)
+        for round in 1...8 {
+            let target = folder.appendingPathComponent("stopped-\(round).mov")
+            let task = Task {
+                try await VideoShrinker.shrink(source, facts: facts, plan: plan, to: target, type: .mov, date: nil) { _ in }
+            }
+            try await Task.sleep(nanoseconds: UInt64(round) * 25_000_000)
+            task.cancel()
+            // On a fast machine it may just have finished.
+            if case .failure = await task.result {
+                XCTAssertFalse(FileManager.default.fileExists(atPath: target.path))
+            }
+        }
     }
 }

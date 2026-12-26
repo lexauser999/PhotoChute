@@ -10,21 +10,27 @@ struct InsightsView: View {
 
     private enum Measure: String, CaseIterable { case items = "Items", space = "Space" }
 
-    /// White at different strengths, so no colour competes with the trash's red.
-    private let shades: [LibraryStats.Group: Double] = [.videos: 0.95, .photos: 0.6, .livePhotos: 0.38, .screenshots: 0.2]
+    /// The same colours as on the home screen.
+    private let colors: [LibraryStats.Group: Color] = [.videos: .sky, .photos: .sand, .livePhotos: .lilac, .screenshots: .mint]
+    /// Anything ranked by size keeps changing until all sizes are known.
+    private var isMeasured: Bool { model.measured == nil }
 
     var body: some View {
         NavigationStack(path: $path) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     if let stats = model.stats {
+                        saved
                         library(stats)
                         places(stats)
-                        if !stats.largest.isEmpty { largest(stats) }
-                        if stats.largestMonths.count > 1 { heaviestMonths(stats) }
+                        if isMeasured {
+                            if !stats.largest.isEmpty { largest(stats) }
+                            if stats.largestMonths.count > 1 { heaviestMonths(stats) }
+                        }
                         if stats.years.count > 1 { years(stats) }
                         records(stats)
                         cleaned
+                        about
                     } else {
                         ProgressView().tint(.white).frame(maxWidth: .infinity, minHeight: 300)
                     }
@@ -51,13 +57,16 @@ struct InsightsView: View {
             VStack(spacing: 0) {
                 ForEach(groups) { group in
                     row(group.rawValue, total: stats.groups[group], scope: .category(group.category)) {
-                        Circle().fill(.white.opacity(shades[group] ?? 0.2)).frame(width: 12, height: 12)
+                        Circle().fill(colors[group] ?? .sand).frame(width: 12, height: 12)
                     }
                 }
             }
-            if let measured = model.measured, model.items.count > 2000 {
-                Text("Measuring sizes: \(measured.formatted()) of \(model.items.count.formatted())")
-                    .font(.footnote.monospacedDigit()).foregroundColor(.subdued)
+            if let measured = model.measured, model.items.count > 500 {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Measuring sizes: \(measured.formatted()) of \(model.items.count.formatted()). The largest files and months follow after that.")
+                        .font(.footnote.monospacedDigit()).foregroundColor(.subdued)
+                    ProgressLine(done: Double(measured) / Double(max(1, model.items.count)))
+                }
             }
         }
     }
@@ -70,7 +79,7 @@ struct InsightsView: View {
             GeometryReader { space in
                 HStack(spacing: 2) {
                     ForEach(parts, id: \.group) { part in
-                        Rectangle().fill(.white.opacity(shades[part.group] ?? 0.2))
+                        Rectangle().fill(colors[part.group] ?? .sand)
                             .frame(width: max(2, (space.size.width - 6) * part.value / total))
                     }
                 }
@@ -87,17 +96,26 @@ struct InsightsView: View {
     /// Kinds of items that are usually worth a look. Each one opens as a grid that can be reviewed.
     @ViewBuilder private func places(_ stats: LibraryStats) -> some View {
         let all: [(scope: Scope, title: String, icon: String)] = [
-            (.quickSeries, "Taken seconds apart", "square.stack.3d.up"),
             (.oldScreenshots, "Screenshots over a year old", "camera.viewfinder"),
             (.shortVideos, "Videos under 3 seconds", "timer"),
             (.category(.screenRecordings), "Screen recordings", "record.circle"),
             (.largeVideos, "Videos over 100 MB", "video"),
         ]
         // Large videos can only be listed once every size has been read.
-        let found = all.filter { stats.targets[$0.scope] != nil && ($0.scope != .largeVideos || model.measured == nil) }
-        if !found.isEmpty {
+        let found = all.filter { stats.targets[$0.scope] != nil && ($0.scope != .largeVideos || isMeasured) }
+        if !model.items.isEmpty {
             card("Good places to start", note: nil) {
                 VStack(spacing: 0) {
+                    NavigationLink(value: Scope.similar) {
+                        HStack(spacing: 12) {
+                            Image(systemName: "square.stack.3d.up").frame(width: 28)
+                            Text("Similar photos")
+                            Spacer()
+                            Image(systemName: "chevron.right").font(.footnote.bold()).foregroundColor(.subdued)
+                        }
+                        .foregroundColor(.white).frame(minHeight: 48).contentShape(Rectangle())
+                    }
+                    .accessibilityIdentifier("insight-similar")
                     ForEach(found, id: \.scope) { place in
                         row(place.title, total: stats.targets[place.scope], scope: place.scope) {
                             Image(systemName: place.icon).frame(width: 28)
@@ -118,15 +136,12 @@ struct InsightsView: View {
                     }
                 }
             }
-            // The full order is only known once every size has been read.
-            if model.measured == nil {
-                NavigationLink(value: Scope.largest) {
-                    Text("See all by size").font(.headline).foregroundColor(.white)
-                        .frame(maxWidth: .infinity, minHeight: 46)
-                        .background(.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                }
-                .accessibilityIdentifier("allBySize")
+            NavigationLink(value: Scope.largest) {
+                Text("See all by size").font(.headline).foregroundColor(.white)
+                    .frame(maxWidth: .infinity, minHeight: 46)
+                    .background(.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
+            .accessibilityIdentifier("allBySize")
         }
     }
 
@@ -142,6 +157,7 @@ struct InsightsView: View {
             }
             Spacer()
             FileSizeText(item: item).font(.headline)
+            Image(systemName: "chevron.right").font(.footnote.bold()).foregroundColor(.subdued)
         }
         .monospacedDigit()
         .foregroundColor(.white)
@@ -150,7 +166,7 @@ struct InsightsView: View {
     private func heaviestMonths(_ stats: LibraryStats) -> some View {
         let top = Array(stats.largestMonths.prefix(5))
         let most = Double(max(1, top.first?.total.bytes ?? 1))
-        return card("\(top[0].month.title) takes the most space", note: "Largest months") {
+        return card("Largest months", note: nil) {
             VStack(spacing: 0) {
                 ForEach(top, id: \.month) { entry in
                     NavigationLink(value: Scope.month(entry.month)) {
@@ -177,16 +193,17 @@ struct InsightsView: View {
             measure == .items ? Double(year.total.count) : Double(year.total.bytes)
         }
         let top = stats.years.max { value($0) < value($1) }?.year
-        let title = top.map { measure == .items ? "\(String($0)) was your busiest year" : "\(String($0)) takes the most space" }
-        return card(title ?? "", note: "Tap a year to open it") {
+        return card("Years", note: "Tap a year to open it") {
             Picker("Show", selection: $measure) {
-                ForEach(Measure.allCases, id: \.self) { Text($0.rawValue) }
+                ForEach(isMeasured ? Measure.allCases : [.items], id: \.self) { Text($0.rawValue) }
             }
             .pickerStyle(.segmented)
             Chart(stats.years, id: \.year) { year in
                 BarMark(x: .value("Year", String(year.year)), y: .value(measure.rawValue, value(year)))
                     .foregroundStyle(.white.opacity(year.year == top ? 0.95 : 0.4))
                     .cornerRadius(4)
+                    .accessibilityLabel(String(year.year))
+                    .accessibilityValue(itemCount(year.total.count))
             }
             .chartXAxis { labels(stats.years.map { String($0.year) }) }
             .chartOverlay { chart in
@@ -200,7 +217,15 @@ struct InsightsView: View {
                         }
                     }
                 }
+                .accessibilityElement()
+                .accessibilityLabel("Years")
                 .accessibilityIdentifier("yearChart")
+                // A tap on a bar needs a finger that can see it.
+                .accessibilityActions {
+                    ForEach(stats.years.filter { $0.total.count > 0 }.reversed(), id: \.year) { year in
+                        Button("Open \(String(year.year)), \(itemCount(year.total.count))") { path.append(.year(year.year)) }
+                    }
+                }
             }
             .chartYAxis {
                 AxisMarks(values: .automatic(desiredCount: 3)) { mark in
@@ -282,6 +307,51 @@ struct InsightsView: View {
         .accessibilityIdentifier("insight-\(title)")
     }
 
+    /// What making videos smaller has brought. Counted once the original is deleted, because before that
+    /// both take up space. Never part of the deleted items below.
+    @ViewBuilder private var saved: some View {
+        let done = model.shrunk
+        let waiting = model.shrunkWaiting
+        if done.count > 0 || waiting.count > 0 {
+            card(done.count > 0 ? "\(sizeText(done.saved)) saved" : "\(sizeText(waiting.bytes)) about to be saved",
+                 note: "By making videos and Live Photos smaller") {
+                if done.count > 0 {
+                    let share = Double(done.saved) / Double(max(1, done.before))
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("\(itemCount(done.count)), \(share.formatted(.percent.precision(.fractionLength(0)))) smaller")
+                            Spacer()
+                            Text("\(sizeText(done.before)) to \(sizeText(done.before - done.saved))").foregroundColor(.subdued)
+                        }
+                        .font(.subheadline.monospacedDigit())
+                        ProgressLine(done: 1 - share, height: 8)
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+                if waiting.count > 0 {
+                    Label(done.count > 0
+                        ? "\(sizeText(waiting.bytes)) more when you empty the trash"
+                        : "Empty the trash to free it. The \(waiting.count == 1 ? "original is" : "originals are") still there.",
+                          systemImage: "trash")
+                        .font(.footnote.monospacedDigit()).foregroundColor(.subdued)
+                }
+            }
+            .accessibilityIdentifier("savedCard")
+        }
+    }
+
+    /// Holding it shows how smoothly the cards have moved, to measure that on a real iPhone.
+    private var about: some View {
+        let info = Bundle.main.infoDictionary
+        let version = info?["CFBundleShortVersionString"] as? String ?? ""
+        return Text("PhotoChute \(version)")
+            .font(.footnote).foregroundColor(.subdued)
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .contentShape(Rectangle())
+            .onLongPressGesture { Presenter.alert(FrameLog.shared.report) }
+            .accessibilityIdentifier("version")
+    }
+
     private var cleaned: some View {
         card(model.deletedCount == 0 ? "Nothing deleted yet" : "\(itemCount(model.deletedCount)) deleted",
              note: model.deletedBytes > 0 ? "About \(sizeText(model.deletedBytes))" : nil) {
@@ -295,7 +365,7 @@ struct InsightsView: View {
     ) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.title2.bold().monospacedDigit())
+                Text(title).font(.title2.bold().monospacedDigit()).accessibilityAddTraits(.isHeader)
                 if let note { Text(note).font(.subheadline.monospacedDigit()).foregroundColor(.subdued) }
             }
             content()

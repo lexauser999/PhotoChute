@@ -38,7 +38,7 @@ actor SizeIndex {
                 continue
             }
             let bytes: Int64? = autoreleasepool {
-                let known = PHAssetResource.assetResources(for: asset).compactMap(Self.bytes)
+                let known = PHAssetResource.assetResources(for: asset).compactMap(Self.bytes(of:))
                 return known.isEmpty ? nil : known.reduce(0, +)
             }
             guard let bytes else { continue }
@@ -51,7 +51,7 @@ actor SizeIndex {
         return sizes
     }
 
-    private static func bytes(of resource: PHAssetResource) -> Int64? {
+    static func bytes(of resource: PHAssetResource) -> Int64? {
         // `dataSize` is the documented name on newer systems. Checked first, because asking
         // for a missing key would crash.
         for key in ["dataSize", "fileSize"] where resource.responds(to: NSSelectorFromString(key)) {

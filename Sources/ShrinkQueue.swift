@@ -1,22 +1,30 @@
 import AVFoundation
+import Combine
 import Photos
 import SwiftUI
 
-/// One video on its way to becoming smaller.
+/// One video or Live Photo on its way to becoming smaller.
 struct ShrinkJob: Identifiable {
+    enum Work: Codable, Equatable {
+        case video(ShrinkPlan.Level)
+        /// A Live Photo without its movement.
+        case still
+    }
+
     enum Phase: Equatable {
         case waiting
         case loading(Double?)
         case working(Double)
         case saving
-        case done(before: Int64, after: Int64)
+        /// `copy` is the new item. The original can be missing from the trash if iOS doesn't allow deleting it.
+        case done(before: Int64, after: Int64, copy: String?, isQueued: Bool)
         case failed(String)
     }
 
+    let id = UUID()
     let item: Item
-    let level: ShrinkPlan.Level
+    let work: Work
     var phase = Phase.waiting
-    var id: String { item.id }
 
     var isOver: Bool {
         switch phase {
@@ -24,6 +32,9 @@ struct ShrinkJob: Identifiable {
         default: return false
         }
     }
+
+    /// Once the copy is being saved, iOS can't be stopped any more.
+    var canStop: Bool { !isOver && phase != .saving }
 
     /// Loading and encoding take most of the time.
     var progress: Double {
@@ -37,14 +48,19 @@ struct ShrinkJob: Identifiable {
     }
 }
 
-/// Makes videos smaller one after another, while the rest of the app stays usable.
+/// Makes items smaller one after another, while the rest of the app stays usable.
 @MainActor
 final class ShrinkQueue: ObservableObject {
-    @Published private(set) var jobs: [ShrinkJob] = []
+    @Published private(set) var jobs: [ShrinkJob] = [] { didSet { remember() } }
+    /// The next one waits until the iPhone has cooled down.
+    @Published private(set) var isTooHot = false
+
+    /// Says what became of each one.
+    let finished = PassthroughSubject<String, Never>()
 
     /// Set by the model that owns this.
     weak var model: GalleryModel?
-    private var current: (id: String, task: Task<Void, Never>)?
+    private var current: (id: UUID, task: Task<Void, Never>)?
     /// iOS may stop the work once the app is left. It then starts again instead of failing.
     private var wasLeft = false
 
@@ -53,25 +69,56 @@ final class ShrinkQueue: ObservableObject {
         center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor [weak self] in self?.wasLeft = true }
         }
-        center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor [weak self] in self?.next() }
+        for name in [UIApplication.didBecomeActiveNotification, ProcessInfo.thermalStateDidChangeNotification] {
+            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in self?.next() }
+            }
         }
+    }
+
+    // MARK: Surviving a restart
+
+    private struct Saved: Codable, Equatable {
+        let item: String
+        let work: ShrinkJob.Work
+    }
+
+    private static let savedKey = "shrinkJobs"
+    private var saved: [Saved] = []
+
+    private func remember() {
+        let open = jobs.filter { !$0.isOver }.map { Saved(item: $0.item.id, work: $0.work) }
+        guard open != saved else { return }
+        saved = open
+        UserDefaults.standard.set(try? JSONEncoder().encode(open), forKey: Self.savedKey)
+    }
+
+    /// Carries on with what was left when the app was closed. Call once the library is there.
+    func restore() {
+        guard let model, jobs.isEmpty, let data = UserDefaults.standard.data(forKey: Self.savedKey),
+              let open = try? JSONDecoder().decode([Saved].self, from: data) else { return }
+        for entry in open where !model.hasSmallerCopy(entry.item) {
+            if let item = model.item(entry.item) { add([item], entry.work) }
+        }
+        if jobs.isEmpty { UserDefaults.standard.removeObject(forKey: Self.savedKey) }
     }
 
     var isRunning: Bool { jobs.contains { !$0.isOver } }
     var progress: Double { jobs.isEmpty ? 0 : jobs.reduce(0) { $0 + $1.progress } / Double(jobs.count) }
 
     /// Its file is still being read, so it can't be deleted yet.
-    func isBusy(_ id: String) -> Bool { jobs.contains { $0.id == id && !$0.isOver } }
+    func isBusy(_ item: String) -> Bool { jobs.contains { $0.item.id == item && !$0.isOver } }
 
-    func add(_ item: Item, _ level: ShrinkPlan.Level) {
-        guard !isBusy(item.id) else { return }
-        jobs.removeAll { $0.id == item.id }
-        jobs.append(ShrinkJob(item: item, level: level))
+    func add(_ items: [Item], _ work: ShrinkJob.Work) {
+        for item in items where !isBusy(item.id) {
+            jobs.removeAll { $0.item.id == item.id }
+            jobs.append(ShrinkJob(item: item, work: work))
+        }
         next()
     }
 
-    func stop(_ id: String) {
+    func stop(_ id: UUID) {
+        guard jobs.first(where: { $0.id == id })?.canStop == true else { return }
         jobs.removeAll { $0.id == id }
         if current?.id == id { current?.task.cancel() }
     }
@@ -80,7 +127,11 @@ final class ShrinkQueue: ObservableObject {
 
     private func next() {
         guard current == nil else { return }
-        guard UIApplication.shared.applicationState != .background, let job = jobs.first(where: { $0.phase == .waiting }) else {
+        let state = ProcessInfo.processInfo.thermalState
+        let isHot = state == .serious || state == .critical
+        let job = jobs.first { $0.phase == .waiting }
+        isTooHot = isHot && job != nil
+        guard UIApplication.shared.applicationState != .background, !isHot, let job else {
             UIApplication.shared.isIdleTimerDisabled = false
             return
         }
@@ -92,73 +143,109 @@ final class ShrinkQueue: ObservableObject {
             self?.current?.task.cancel()
         }
         current = (job.id, Task {
-            let result = await work(on: job)
+            let result = await run(job)
             set(result, for: job.id)
             current = nil
             UIApplication.shared.endBackgroundTask(background)
-            if case .done = result { Haptics.success() }
+            if case .done(let before, let after, _, let isQueued) = result {
+                finished.send("\(sizeText(before)) is now \(sizeText(after))." + (isQueued ? " The original is in the trash." : ""))
+            }
+            if case .done = result, !jobs.contains(where: { $0.phase == .waiting }) { Haptics.success() }
             next()
         })
     }
 
     /// Does nothing if the job was stopped, because it has left the list by then.
-    private func set(_ phase: ShrinkJob.Phase, for id: String) {
+    private func set(_ phase: ShrinkJob.Phase, for id: UUID) {
         guard let index = jobs.firstIndex(where: { $0.id == id }), jobs[index].phase != phase else { return }
-        // In steps, so the screen isn't redrawn for every frame of the video.
-        if case .working(let old) = jobs[index].phase, case .working(let new) = phase, new - old < 0.01 { return }
         jobs[index].phase = phase
     }
 
-    private func work(on job: ShrinkJob) async -> ShrinkJob.Phase {
-        let id = job.id
-        let asset = job.item.asset
-        set(.loading(nil), for: id)
+    private func run(_ job: ShrinkJob) async -> ShrinkJob.Phase {
+        set(.loading(nil), for: job.id)
         do {
-            let movie = await VideoLibrary.movie(of: asset, allowDownload: true) { value in
-                DispatchQueue.main.async { [weak self] in
-                    if let self, case .loading = self.jobs.first(where: { $0.id == id })?.phase { self.set(.loading(value), for: id) }
-                }
+            switch job.work {
+            case .video(let level): return try await shrink(job, level)
+            case .still: return try await makeStill(job)
             }
-            try Task.checkCancellation()
-            guard let movie else {
-                return wasLeft ? .waiting : .failed("The video couldn't be loaded. Check your connection and try again.")
-            }
-            let facts = try await VideoShrinker.facts(of: movie, bytes: VideoLibrary.bytes(of: movie.url))
-            let plans = ShrinkPlan.all(for: facts)
-            // A video from iCloud can turn out more compact than expected.
-            guard let plan = plans.first(where: { $0.level == job.level }) ?? plans.last else { throw VideoShrinker.Failure.notSmaller }
-            let name = await Task.detached { VideoLibrary.name(of: asset) }.value
-            guard let type = VideoLibrary.type(of: name) else {
-                return .failed("This kind of file can't be made smaller without changing its type.")
-            }
-            let file = try VideoLibrary.temporaryFile(name)
-            defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
-            set(.working(0), for: id)
-            try await VideoShrinker.shrink(
-                movie, facts: facts, plan: plan, to: file, type: type, date: asset.creationDate
-            ) { value in
-                DispatchQueue.main.async { [weak self] in
-                    if let self, case .working = self.jobs.first(where: { $0.id == id })?.phase { self.set(.working(value), for: id) }
-                }
-            }
-            let after = VideoLibrary.bytes(of: file)
-            try Task.checkCancellation()
-            set(.saving, for: id)
-            let isFavourite = model?.item(id).map { model?.isFavourite($0) ?? false } ?? job.item.info.isFavourite
-            try await VideoLibrary.save(file, named: name, like: asset, isFavourite: isFavourite)
-            model?.queueOriginal(id)
-            return .done(before: facts.bytes, after: after)
         } catch VideoShrinker.Failure.notSmaller {
-            return .failed("This video is already compact, so nothing was changed.")
+            return .failed("This is already compact, so nothing was changed.")
         } catch VideoShrinker.Failure.stereo {
             return .failed("Spatial videos would lose their depth, so they can't be made smaller here.")
+        } catch VideoShrinker.Failure.log {
+            return .failed("Log videos are made for editing, so they can't be made smaller here.")
+        } catch let problem as Problem {
+            return wasLeft && problem == .notLoaded ? .waiting : .failed(problem.rawValue)
         } catch {
             return wasLeft ? .waiting : .failed("Nothing was changed. \(error.localizedDescription)")
         }
     }
+
+    private enum Problem: String, Error {
+        case notLoaded = "It couldn't be loaded. Check your connection and try again."
+        case unknownType = "This kind of file can't be made smaller without changing its type."
+        case noSpace = "There isn't enough free space on this iPhone. Empty the trash and Recently Deleted first."
+        case changed = "The original was changed in the meantime, so nothing was replaced. You can start again."
+    }
+
+    private func shrink(_ job: ShrinkJob, _ level: ShrinkPlan.Level) async throws -> ShrinkJob.Phase {
+        let asset = job.item.asset
+        let traits = await VideoLibrary.traits(of: asset.localIdentifier)
+        let movie = await VideoLibrary.movie(of: asset, allowDownload: true) { value in
+            DispatchQueue.main.async { [weak self] in
+                if let self, case .loading = self.jobs.first(where: { $0.id == job.id })?.phase { self.set(.loading(value), for: job.id) }
+            }
+        }
+        try Task.checkCancellation()
+        guard let movie else { throw Problem.notLoaded }
+        let facts = try await VideoShrinker.facts(of: movie, bytes: VideoLibrary.bytes(of: movie.url))
+        guard let plan = ShrinkPlan.plan(level, for: facts) else { throw VideoShrinker.Failure.notSmaller }
+        let name = await Task.detached { VideoLibrary.name(of: asset) }.value
+        guard let type = VideoLibrary.type(of: name) else { throw Problem.unknownType }
+        guard VideoLibrary.hasSpace(for: plan.bytes) else { throw Problem.noSpace }
+        let file = try VideoLibrary.temporaryFile(name)
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        set(.working(0), for: job.id)
+        try await VideoShrinker.shrink(
+            movie, facts: facts, plan: plan, to: file, type: type, date: asset.creationDate
+        ) { value in
+            DispatchQueue.main.async { [weak self] in
+                if let self, case .working = self.jobs.first(where: { $0.id == job.id })?.phase { self.set(.working(value), for: job.id) }
+            }
+        }
+        return try await finish(job, file: file, name: name, before: facts.bytes, traits: traits)
+    }
+
+    /// The photo itself is copied as it is, so it loses nothing but the movement and the sound.
+    private func makeStill(_ job: ShrinkJob) async throws -> ShrinkJob.Phase {
+        let asset = job.item.asset
+        let traits = await VideoLibrary.traits(of: asset.localIdentifier)
+        guard let before = await SizeIndex.shared.sizes(of: [asset])[asset.localIdentifier] else { throw Problem.notLoaded }
+        guard VideoLibrary.hasSpace(for: before) else { throw Problem.noSpace }
+        let (file, name) = try await VideoLibrary.still(of: asset)
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        guard VideoLibrary.bytes(of: file) < before else { throw VideoShrinker.Failure.notSmaller }
+        return try await finish(job, file: file, name: name, before: before, traits: traits)
+    }
+
+    private func finish(
+        _ job: ShrinkJob, file: URL, name: String, before: Int64, traits: VideoLibrary.Traits?
+    ) async throws -> ShrinkJob.Phase {
+        let asset = job.item.asset
+        let after = VideoLibrary.bytes(of: file)
+        // Someone may have trimmed or moved the original while this was running.
+        guard let traits, await VideoLibrary.traits(of: asset.localIdentifier) == traits else { throw Problem.changed }
+        try Task.checkCancellation()
+        set(.saving, for: job.id)
+        let isFavourite = model.map { model in model.item(asset.localIdentifier).map(model.isFavourite) ?? false } ?? false
+        let copy = try await VideoLibrary.save(
+            file, as: job.work == .still ? .photo : .video, named: name, like: asset, isFavourite: isFavourite)
+        let isQueued = model?.addSmaller(asset.localIdentifier, before: before, after: after, copy: copy) ?? false
+        return .done(before: before, after: after, copy: copy, isQueued: isQueued)
+    }
 }
 
-/// PhotoKit side of making a video smaller. Its change block runs on a background queue.
+/// PhotoKit side of making things smaller. Its change block runs on a background queue.
 enum VideoLibrary {
     /// Edits are included. The file is only read, never changed. Nil if it is only in iCloud and may not be loaded.
     static func movie(
@@ -220,6 +307,82 @@ enum VideoLibrary {
         }
     }
 
+    /// What a copy takes over. If any of it changes meanwhile, the copy is out of date.
+    struct Traits: Equatable {
+        let date: Date?
+        let latitude: Double?
+        let longitude: Double?
+        let seconds: Double
+        let width: Int
+        let height: Int
+        let files: [String]
+    }
+
+    static func traits(of id: String) async -> Traits? {
+        await Task.detached {
+            guard let asset = PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject else { return nil }
+            // An edit adds files, and changing it again changes their size.
+            let files = PHAssetResource.assetResources(for: asset)
+                .map { "\($0.type.rawValue) \($0.originalFilename) \(SizeIndex.bytes(of: $0) ?? 0)" }.sorted()
+            return Traits(
+                date: asset.creationDate, latitude: asset.location?.coordinate.latitude,
+                longitude: asset.location?.coordinate.longitude, seconds: asset.duration,
+                width: asset.pixelWidth, height: asset.pixelHeight, files: files)
+        }.value
+    }
+
+    static func isEdited(_ asset: PHAsset) async -> Bool {
+        await Task.detached { PHAssetResource.assetResources(for: asset).contains { $0.type == .adjustmentData } }.value
+    }
+
+    /// With some room to spare, because a full iPhone stops working properly.
+    static func hasSpace(for bytes: Int64) -> Bool {
+        let folder = FileManager.default.temporaryDirectory
+        guard let free = try? folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+            .volumeAvailableCapacityForImportantUsage, free > 0 else { return true }
+        return free > 2 * bytes + 300_000_000
+    }
+
+    /// The photo of a Live Photo, with edits if there are any, under its own name.
+    static func still(of asset: PHAsset) async throws -> (file: URL, name: String) {
+        let all = await Task.detached { PHAssetResource.assetResources(for: asset) }.value
+        guard let photo = all.first(where: { $0.type == .fullSizePhoto }) ?? all.first(where: { $0.type == .photo }) else {
+            throw CocoaError(.fileNoSuchFile)
+        }
+        let original = all.first { $0.type == .photo }?.originalFilename ?? "Photo.HEIC"
+        let type = (photo.originalFilename as NSString).pathExtension
+        let name = photo.type == .photo
+            ? original : ((original as NSString).deletingPathExtension as NSString).appendingPathExtension(type) ?? original
+        let file = try temporaryFile(name)
+        do {
+            let options = PHAssetResourceRequestOptions()
+            options.isNetworkAccessAllowed = true
+            try await PHAssetResourceManager.default().writeData(for: photo, toFile: file, options: options)
+            // Read back, because the original goes to the trash afterwards.
+            guard let source = CGImageSourceCreateWithURL(file as CFURL, nil), CGImageSourceGetStatus(source) == .statusComplete,
+                  CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                      kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 256,
+                  ] as CFDictionary) != nil else { throw CocoaError(.fileReadCorruptFile) }
+        } catch {
+            try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
+            throw error
+        }
+        return (file, name)
+    }
+
+    /// How large a Live Photo is, and how large without its movement.
+    static func stillSizes(of asset: PHAsset) async -> (before: Int64, after: Int64)? {
+        guard let before = await SizeIndex.shared.sizes(of: [asset])[asset.localIdentifier] else { return nil }
+        let after = await Task.detached { stillResource(of: asset).flatMap { SizeIndex.bytes(of: $0) } }.value
+        return after.flatMap { $0 < before ? (before, $0) : nil }
+    }
+
+    /// With edits if there are any.
+    private static func stillResource(of asset: PHAsset) -> PHAssetResource? {
+        let all = PHAssetResource.assetResources(for: asset)
+        return all.first { $0.type == .fullSizePhoto } ?? all.first { $0.type == .photo }
+    }
+
     static func bytes(of file: URL) -> Int64 {
         Int64((try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0)
     }
@@ -244,24 +407,33 @@ enum VideoLibrary {
         return folder.appendingPathComponent("video").appendingPathExtension((name as NSString).pathExtension)
     }
 
-    /// iOS can't replace a video in place, so this adds a new one with the same details, in the same albums.
-    static func save(_ file: URL, named name: String, like asset: PHAsset, isFavourite: Bool) async throws {
+    /// iOS can't replace an item in place, so this adds a new one with the same details, in the same albums.
+    /// Returns its identifier.
+    static func save(
+        _ file: URL, as type: PHAssetResourceType, named name: String, like asset: PHAsset, isFavourite: Bool
+    ) async throws -> String? {
         let albums = PHAssetCollection.fetchAssetCollectionsContaining(asset, with: .album, options: nil)
+        let created = Created()
         try await PHPhotoLibrary.shared().performChanges {
             let request = PHAssetCreationRequest.forAsset()
             let options = PHAssetResourceCreationOptions()
             options.originalFilename = name
             options.shouldMoveFile = true
-            request.addResource(with: .video, fileURL: file, options: options)
+            request.addResource(with: type, fileURL: file, options: options)
             request.creationDate = asset.creationDate
             request.location = asset.location
             request.isFavorite = isFavourite
             guard let new = request.placeholderForCreatedAsset else { return }
+            created.id = new.localIdentifier
             albums.enumerateObjects { album, _, _ in
                 if album.assetCollectionSubtype == .albumRegular, album.canPerform(.addContent) {
                     PHAssetCollectionChangeRequest(for: album)?.addAssets([new] as NSArray)
                 }
             }
         }
+        return created.id
     }
+
+    /// Written inside the change block and only read once that is over.
+    private final class Created: @unchecked Sendable { var id: String? }
 }

@@ -41,7 +41,9 @@ final class CardView: UIView {
         addSubview(button)
         return button
     }()
-    private var hasFailed = false {
+    /// Told to VoiceOver by the stage, because the card itself isn't an element.
+    var note: String? { hasFailed ? "Couldn't load" : message.text }
+    private(set) var hasFailed = false {
         didSet {
             guard hasFailed != oldValue else { return }
             retry.isHidden = !hasFailed
@@ -90,7 +92,7 @@ final class CardView: UIView {
 
     // MARK: Images
 
-    private func tryAgain() {
+    func tryAgain() {
         hasRequested = false
         hasFailed = false
         load(pixels: pixels)
@@ -98,6 +100,8 @@ final class CardView: UIView {
 
     /// Asking PhotoKit and unpacking the image both take a few milliseconds, enough to miss a frame.
     private static let loader = DispatchQueue(label: "card-images", qos: .userInitiated)
+    /// PhotoKit answers on the main thread, wherever it was asked. One queue keeps preview and full image in order.
+    private static let unpacker = DispatchQueue(label: "card-unpacking", qos: .userInitiated)
 
     func load(pixels: CGSize) {
         guard !hasRequested else { return }
@@ -114,8 +118,12 @@ final class CardView: UIView {
                 guard info?[PHImageCancelledKey] as? Bool != true else { return }
                 let isDraft = info?[PHImageResultIsDegradedKey] as? Bool == true
                 let isInCloud = info?[PHImageResultIsInCloudKey] as? Bool == true
-                let ready = image?.preparingForDisplay() ?? image
-                DispatchQueue.main.async { self?.show(ready, isDraft: isDraft, isInCloud: isInCloud) }
+                Self.unpacker.async {
+                    dispatchPrecondition(condition: .notOnQueue(.main))
+                    guard self != nil else { return }
+                    let ready = image?.preparingForDisplay() ?? image
+                    DispatchQueue.main.async { self?.show(ready, isDraft: isDraft, isInCloud: isInCloud) }
+                }
             }
             DispatchQueue.main.async {
                 if let self, !self.isDiscarded {
@@ -202,6 +210,34 @@ final class CardView: UIView {
         animator.startAnimation()
     }
 
+    /// Lets the card fly on at the speed of the finger. A spring would tear it away, however gently it was let go.
+    func fly(to target: CGPoint, velocity: CGPoint, look: CGAffineTransform, alpha: CGFloat, limits: ClosedRange<Double>,
+             done: @escaping () -> Void) {
+        motion?.stopAnimation(true)
+        let way = target - center
+        let distance = max(1, hypot(way.x, way.y))
+        // Only the speed towards the target counts.
+        let finger = max(0, (velocity.x * way.x + velocity.y * way.y) / distance)
+        let duration = min(limits.upperBound, max(limits.lowerBound, distance / min(3500, max(1400, finger))))
+        // The curve starts exactly as fast as the finger was.
+        let slope = min(1.6, finger * duration / distance)
+        let curve = UICubicTimingParameters(
+            controlPoint1: CGPoint(x: 0.35, y: 0.35 * slope), controlPoint2: CGPoint(x: 0.7, y: 0.7))
+        let animator = UIViewPropertyAnimator(duration: duration, timingParameters: curve)
+        animator.addAnimations { self.center = target }
+        animator.addCompletion { _ in done() }
+        motion = animator
+        animator.startAnimation()
+        self.look?.stopAnimation(true)
+        let change = UIViewPropertyAnimator(duration: duration, timingParameters: curve)
+        change.addAnimations {
+            self.transform = look
+            self.alpha = alpha
+        }
+        self.look = change
+        change.startAnimation()
+    }
+
     /// Separate from `move`, so the speed of the finger never makes the size bounce.
     func restyle(_ transform: CGAffineTransform, alpha: CGFloat = 1, duration: TimeInterval = 0.3) {
         look?.stopAnimation(true)
@@ -262,7 +298,9 @@ private final class BadgeView: UIView {
         label.attributedText = text
         backgroundColor = isArmed ? UIColor(Color.deletion) : UIColor(white: 0, alpha: 0.7)
         layer.borderColor = color.cgColor
-        transform = isArmed && !UIAccessibility.isReduceMotionEnabled ? CGAffineTransform(scaleX: 1.1, y: 1.1) : .identity
+        UIView.animate(withDuration: 0.12, delay: 0, options: .beginFromCurrentState) {
+            self.transform = isArmed && !UIAccessibility.isReduceMotionEnabled ? CGAffineTransform(scaleX: 1.1, y: 1.1) : .identity
+        }
         return true
     }
 
@@ -284,12 +322,16 @@ private final class BadgeView: UIView {
 final class CardStageView: UIView, UIGestureRecognizerDelegate {
     private enum Mode { case card, back }
 
-    /// Returns false to refuse.
-    var onDecide: (Decision, Item) -> Bool = { _, _ in true }
+    /// Asked before the card leaves. False refuses.
+    var canDecide: (Decision, Item) -> Bool = { _, _ in true }
+    /// Told once the card is on its way.
+    var onDecide: (Decision, Item) -> Void = { _, _ in }
     /// Returns the item before the one that came back.
     var onBack: () -> Item? = { nil }
     var onUndo: () -> Void = {}
     var onTap: (Item) -> Void = { _ in }
+    /// What letting go would do right now.
+    var onArm: (Decision?) -> Void = { _ in }
     /// Runs while SwiftUI updates its views, so it must not publish anything directly.
     var onTopChange: (CardView?) -> Void = { _ in }
 
@@ -299,7 +341,9 @@ final class CardStageView: UIView, UIGestureRecognizerDelegate {
     private var mode: Mode?
     private var startTranslation = CGPoint.zero
     private var base = CGPoint.zero
-    private var armed: Decision?
+    private var armed: Decision? { didSet { if armed != oldValue { onArm(armed) } } }
+    /// A card can be caught while it is still growing. It then grows on instead of jumping to its full size.
+    private var startScale: CGFloat = 1
     private var laidOut = CGSize.zero
     private let pan = UIPanGestureRecognizer()
 
@@ -318,7 +362,20 @@ final class CardStageView: UIView, UIGestureRecognizerDelegate {
             UIAccessibilityCustomAction(name: "Move to the trash") { [weak self] _ in self?.decide(.chute); return true },
             UIAccessibilityCustomAction(name: "Go back") { [weak self] _ in self?.goBack(); return true },
             UIAccessibilityCustomAction(name: "Undo") { [weak self] _ in self?.onUndo(); return true },
+            UIAccessibilityCustomAction(name: "Try loading again") { [weak self] _ in
+                guard let top = self?.top, top.hasFailed else { return false }
+                top.tryAgain()
+                return true
+            },
         ]
+    }
+
+    /// Something moves, or is about to. Work that can wait should.
+    var isBusy: Bool { mode != nil || CACurrentMediaTime() - lastMove < 0.12 }
+
+    override var accessibilityValue: String? {
+        get { top?.note }
+        set {}
     }
 
     required init?(coder: NSCoder) { fatalError("Not used from a storyboard") }
@@ -351,6 +408,8 @@ final class CardStageView: UIView, UIGestureRecognizerDelegate {
             card.isLeaving = false
             card.layer.zPosition = CGFloat(10 - index)
             card.isUserInteractionEnabled = index == 0
+            // Those further back can't be seen, but would still be drawn on every frame.
+            card.isHidden = index > 1
             let role: CardView.Role = index == 0 ? .top : .under
             guard card.role != role else { continue }
             let isNew = card.role == nil
@@ -374,7 +433,12 @@ final class CardStageView: UIView, UIGestureRecognizerDelegate {
             cards[id] = nil
         }
         accessibilityLabel = front.first?.spoken
-        if front.first?.id != oldTop { onTopChange(top) }
+        guard front.first?.id != oldTop else { return }
+        onTopChange(top)
+        // Otherwise nothing says that the next one is there.
+        if UIAccessibility.isVoiceOverRunning, oldTop != nil, let label = accessibilityLabel {
+            UIAccessibility.post(notification: .announcement, argument: label)
+        }
     }
 
     override func layoutSubviews() {
@@ -392,6 +456,7 @@ final class CardStageView: UIView, UIGestureRecognizerDelegate {
     }
 
     private var home: CGPoint { CGPoint(x: bounds.midX, y: bounds.midY) }
+    var topCard: CardView? { top }
     private var top: CardView? { front.first.flatMap { cards[$0.id] } }
     private var small: CGAffineTransform { CGAffineTransform(scaleX: 0.93, y: 0.93) }
     private var parkedX: CGFloat { -bounds.width - 24 }
@@ -399,9 +464,11 @@ final class CardStageView: UIView, UIGestureRecognizerDelegate {
     private func size(_ card: CardView) {
         guard bounds.width > 24, bounds.height > 0 else { return }
         // Bounds and centre, never the frame, which is undefined under a transform.
-        card.bounds.size = CGSize(width: bounds.width - 24, height: bounds.height)
+        // Three to four is the shape of most iPhone photos, which then fill the card without strips.
+        let width = bounds.width - 24
+        card.bounds.size = CGSize(width: width, height: min(bounds.height, width * 4 / 3))
         let scale = traitCollection.displayScale
-        card.load(pixels: CGSize(width: bounds.width * scale, height: bounds.height * scale))
+        card.load(pixels: CGSize(width: card.bounds.width * scale, height: card.bounds.height * scale))
     }
 
     /// Waits just outside the left edge, ready to be pulled back in.
@@ -410,6 +477,7 @@ final class CardStageView: UIView, UIGestureRecognizerDelegate {
         card.layer.zPosition = 20
         card.transform = .identity
         card.alpha = 1
+        card.isHidden = true
         card.showBadge(nil, progress: 0, isArmed: false)
         card.center = home + CGPoint(x: parkedX, y: 0)
     }
@@ -424,6 +492,7 @@ final class CardStageView: UIView, UIGestureRecognizerDelegate {
     private func keepFast() {
         lastMove = CACurrentMediaTime()
         guard link == nil else { return }
+        FrameLog.shared.begin()
         let link = CADisplayLink(target: self, selector: #selector(stepped(_:)))
         link.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
         link.add(to: .main, forMode: .common)
@@ -431,6 +500,7 @@ final class CardStageView: UIView, UIGestureRecognizerDelegate {
     }
 
     @objc private func stepped(_ link: CADisplayLink) {
+        FrameLog.shared.step(link, isDragging: mode != nil)
         guard mode == nil, CACurrentMediaTime() - lastMove > 0.6 else { return }
         link.invalidate()
         self.link = nil
@@ -473,6 +543,7 @@ final class CardStageView: UIView, UIGestureRecognizerDelegate {
         let isHome = abs(top.center.x - home.x) < 1 && abs(top.center.y - home.y) < 1
         if isHome, SwipeRule.startsGoingBack(direction), let previous, let card = cards[previous.id] {
             mode = .back
+            card.isHidden = false
             card.freeze()
             card.isLeaving = false
             card.layer.zPosition = 20
@@ -481,6 +552,7 @@ final class CardStageView: UIView, UIGestureRecognizerDelegate {
         } else {
             mode = .card
             top.freeze()
+            startScale = min(1, hypot(top.transform.a, top.transform.c))
             base = top.center - home
         }
     }
@@ -493,9 +565,9 @@ final class CardStageView: UIView, UIGestureRecognizerDelegate {
             // Nothing to go back to: the card resists instead of pretending.
             if previous == nil, offset.x > 0 { offset.x /= 3 }
             top.center = home + offset
-            if !UIAccessibility.isReduceMotionEnabled {
-                top.transform = CGAffineTransform(rotationAngle: max(-10, min(10, offset.x / 22)) * .pi / 180)
-            }
+            let scale = startScale + (1 - startScale) * min(1, hypot(delta.x, delta.y) / 60)
+            let tilt = UIAccessibility.isReduceMotionEnabled ? 0 : max(-10, min(10, offset.x / 22)) * .pi / 180
+            top.transform = CGAffineTransform(rotationAngle: tilt).scaledBy(x: scale, y: scale)
             let lean = SwipeRule.lean(of: offset)
             let progress: CGFloat
             switch lean {
@@ -566,7 +638,7 @@ final class CardStageView: UIView, UIGestureRecognizerDelegate {
 
     func decide(_ choice: Decision, velocity: CGPoint = .zero) {
         guard let item = front.first, let card = cards[item.id] else { return }
-        guard onDecide(choice, item) else { return settle(velocity: velocity) }
+        guard canDecide(choice, item) else { return settle(velocity: velocity) }
         keepFast()
         if armed == nil { Haptics.tick() }
         mode = nil
@@ -576,25 +648,27 @@ final class CardStageView: UIView, UIGestureRecognizerDelegate {
         card.isUserInteractionEnabled = false
         card.layer.zPosition = 30
         card.showBadge(choice, progress: 1, isArmed: true)
+        let isKept = choice == .keep
         let offset = card.center - home
-        var speed = velocity
-        let target: CGPoint
+        var target: CGPoint
+        var look: CGAffineTransform
         if UIAccessibility.isReduceMotionEnabled {
             target = offset
-            card.restyle(card.transform, alpha: 0, duration: 0.18)
-        } else if choice == .keep {
-            // Keeps the finger's direction and speed.
-            target = CGPoint(x: parkedX * 1.15, y: offset.y + max(-240, min(240, velocity.y * 0.2)))
-            speed.x = min(speed.x, -900)
-            card.restyle(CGAffineTransform(rotationAngle: -10 * .pi / 180), duration: 0.32)
+            look = card.transform
+        } else if isKept {
+            // Keeps the direction of the finger.
+            let bend = velocity.x < -200 ? velocity.y / -velocity.x * (offset.x - parkedX) : 0
+            target = CGPoint(x: parkedX * 1.15, y: offset.y + max(-240, min(240, bend)))
+            look = CGAffineTransform(rotationAngle: -10 * .pi / 180)
         } else {
             // Shrinks into the trash button, top right.
             target = CGPoint(x: bounds.width * 0.38, y: -bounds.height / 2 - 60)
-            speed.y = min(speed.y, -900)
-            card.restyle(CGAffineTransform(scaleX: 0.08, y: 0.08), alpha: 0.3, duration: 0.38)
+            look = CGAffineTransform(scaleX: 0.08, y: 0.08)
         }
-        card.move(to: home + target, velocity: speed, damping: 1, duration: choice == .keep ? 0.32 : 0.38) {
-            [weak self, weak card] in
+        card.fly(
+            to: home + target, velocity: velocity, look: look,
+            alpha: UIAccessibility.isReduceMotionEnabled ? 0 : isKept ? 1 : 0.3, limits: isKept ? 0.16...0.28 : 0.22...0.34
+        ) { [weak self, weak card] in
             guard let self, let card, card.isLeaving else { return }
             card.isLeaving = false
             if self.previous?.id == item.id {
@@ -604,8 +678,12 @@ final class CardStageView: UIView, UIGestureRecognizerDelegate {
                 self.cards[item.id] = nil
             }
         }
-        // Doesn't wait for SwiftUI: the next card can be swiped now.
+        // The next card can be swiped now. Handing the movement over before anything else is worked out
+        // means that the card never stands still at the moment of letting go.
         show(Array(front.dropFirst()), previous: item)
+        CATransaction.flush()
+        FrameLog.shared.countSwipe()
+        onDecide(choice, item)
     }
 
     /// `step` replaces the usual step back, for undoing with the same movement.
@@ -615,13 +693,16 @@ final class CardStageView: UIView, UIGestureRecognizerDelegate {
         mode = nil
         armed = nil
         card.freeze()
+        card.isHidden = false
         card.isLeaving = false
         card.showBadge(nil, progress: 0, isArmed: false)
         card.restyle(.identity, duration: 0.15)
         card.move(to: home, velocity: velocity, damping: 0.85, duration: 0.4)
         Haptics.tick()
+        CATransaction.flush()
         let before = (step ?? onBack)()
-        show([item] + front.prefix(3), previous: before)
+        // As many as the deck asks for, or the last one would be loaded all over again.
+        show([item] + front.prefix(4), previous: before)
     }
 }
 
@@ -635,10 +716,12 @@ struct CardStage: UIViewRepresentable {
     let front: [Item]
     let previous: Item?
     let handle: StageHandle
-    let onDecide: (Decision, Item) -> Bool
+    let canDecide: (Decision, Item) -> Bool
+    let onDecide: (Decision, Item) -> Void
     let onBack: () -> Item?
     let onUndo: () -> Void
     let onTap: (Item) -> Void
+    let onArm: (Decision?) -> Void
     let onTopChange: (CardView?) -> Void
 
     func makeUIView(context: Context) -> CardStageView {
@@ -648,10 +731,12 @@ struct CardStage: UIViewRepresentable {
     }
 
     func updateUIView(_ view: CardStageView, context: Context) {
+        view.canDecide = canDecide
         view.onDecide = onDecide
         view.onBack = onBack
         view.onUndo = onUndo
         view.onTap = onTap
+        view.onArm = onArm
         view.onTopChange = onTopChange
         view.show(front, previous: previous)
     }

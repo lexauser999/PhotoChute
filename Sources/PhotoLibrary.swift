@@ -37,7 +37,7 @@ struct Album: Identifiable {
     let id: String
     let title: String
     let count: Int
-    let cover: PHAsset
+    let cover: PHAsset?
     /// Made by iOS, such as Selfies.
     let isSmart: Bool
     var scope: Scope { .album(id: id, title: title) }
@@ -111,8 +111,6 @@ enum PhotoLibrary {
         let infos = contents.items.map(\.info)
         let recent = Recent.ids(in: infos, now: now)
         if !recent.isEmpty { contents.targets[.recent] = recent }
-        let series = QuickSeries.ids(in: infos)
-        if !series.isEmpty { contents.targets[.quickSeries] = series }
         return contents
     }
 
@@ -132,7 +130,9 @@ enum PhotoLibrary {
             PHAssetCollection.fetchAssetCollections(with: type, subtype: subtype, options: nil)
                 .enumerateObjects { collection, _, _ in
                     let assets = Self.assets(in: collection)
-                    guard let cover = assets.firstObject else { return }
+                    let cover = assets.firstObject
+                    // An empty album is still somewhere to put things.
+                    guard cover != nil || type == .album else { return }
                     albums.append(Album(
                         id: collection.localIdentifier, title: collection.localizedTitle ?? "Album",
                         count: assets.count, cover: cover, isSmart: type == .smartAlbum))
@@ -142,6 +142,37 @@ enum PhotoLibrary {
         add(.smartAlbum, .smartAlbumRAW)
         add(.album, .albumRegular)
         return albums
+    }
+
+    /// Someone's own albums that hold all of these items.
+    static func albums(holding items: [String]) async -> Set<String> {
+        var common: Set<String>?
+        let assets = PHAsset.fetchAssets(withLocalIdentifiers: items, options: nil)
+        assets.enumerateObjects { asset, _, stop in
+            var ids: Set<String> = []
+            PHAssetCollection.fetchAssetCollectionsContaining(asset, with: .album, options: nil)
+                .enumerateObjects { album, _, _ in ids.insert(album.localIdentifier) }
+            common = common?.intersection(ids) ?? ids
+            if common?.isEmpty == true { stop.pointee = true }
+        }
+        return common ?? []
+    }
+
+    /// Changes one album. Taking something out of it never deletes anything.
+    static func setInAlbum(_ isIn: Bool, _ items: [String], album id: String) async throws {
+        try await PHPhotoLibrary.shared().performChanges {
+            guard let album = PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [id], options: nil).firstObject,
+                  let request = PHAssetCollectionChangeRequest(for: album) else { return }
+            let assets = PHAsset.fetchAssets(withLocalIdentifiers: items, options: nil)
+            if isIn { request.addAssets(assets) } else { request.removeAssets(assets) }
+        }
+    }
+
+    static func makeAlbum(_ title: String, with items: [String]) async throws {
+        try await PHPhotoLibrary.shared().performChanges {
+            PHAssetCollectionChangeRequest.creationRequestForAssetCollection(withTitle: title)
+                .addAssets(PHAsset.fetchAssets(withLocalIdentifiers: items, options: nil))
+        }
     }
 
     static func ids(inAlbum id: String) -> [String] {
@@ -163,23 +194,41 @@ enum PhotoLibrary {
     /// A burst shows up as one item. These are all of its frames.
     static func frames(of asset: PHAsset) -> [PHAsset] {
         guard asset.representsBurst, let burst = asset.burstIdentifier else { return [asset] }
-        let options = PHFetchOptions()
-        options.includeAllBurstAssets = true
         var frames: [PHAsset] = []
-        PHAsset.fetchAssets(withBurstIdentifier: burst, options: options).enumerateObjects { frame, _, _ in
+        PHAsset.fetchAssets(withBurstIdentifier: burst, options: allFrames).enumerateObjects { frame, _, _ in
             frames.append(frame)
         }
         return frames.isEmpty ? [asset] : frames
     }
 
     /// Adds the hidden frames of bursts, so that nothing invisible is left behind.
-    /// Frames someone picked show up as items of their own, so they are never added.
-    static func withHiddenFrames(_ assets: [PHAsset]) async -> [PHAsset] {
-        assets.flatMap { asset in
-            frames(of: asset).filter {
-                $0.localIdentifier == asset.localIdentifier || !$0.burstSelectionTypes.contains(.userPick)
+    /// Frames someone picked in Photos show up as items of their own, so they are never added.
+    /// If frames were picked here, every other one is in the trash by itself, so nothing is added either.
+    static func withHiddenFrames(_ assets: [PHAsset], picked: [String: [String]]) async -> [PHAsset] {
+        var seen = Set(assets.map(\.localIdentifier))
+        return assets.flatMap { asset -> [PHAsset] in
+            if let burst = asset.burstIdentifier, picked[burst] != nil { return [asset] }
+            return [asset] + frames(of: asset).filter {
+                !$0.burstSelectionTypes.contains(.userPick) && seen.insert($0.localIdentifier).inserted
             }
         }
+    }
+
+    /// Single frames of bursts, which aren't part of the library's own list.
+    static func items(_ ids: [String]) async -> [Item] {
+        guard !ids.isEmpty else { return [] }
+        let calendar = Calendar(identifier: .gregorian)
+        var items: [Item] = []
+        PHAsset.fetchAssets(withLocalIdentifiers: ids, options: allFrames).enumerateObjects { asset, _, _ in
+            items.append(Item(asset, calendar: calendar))
+        }
+        return items
+    }
+
+    private static var allFrames: PHFetchOptions {
+        let options = PHFetchOptions()
+        options.includeAllBurstAssets = true
+        return options
     }
 
     // MARK: Changes
@@ -187,7 +236,7 @@ enum PhotoLibrary {
     /// Deletes everything in one change, so iOS asks once and it all succeeds or all fails.
     static func delete(_ ids: [String]) async throws {
         try await PHPhotoLibrary.shared().performChanges {
-            PHAssetChangeRequest.deleteAssets(PHAsset.fetchAssets(withLocalIdentifiers: ids, options: nil))
+            PHAssetChangeRequest.deleteAssets(PHAsset.fetchAssets(withLocalIdentifiers: ids, options: allFrames))
         }
     }
 

@@ -6,8 +6,9 @@ struct ChuteView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var bytes: Int64 = 0
     @State private var hiddenFrames = 0
+    @State private var toast: Toast?
 
-    private let columns = [GridItem(.adaptive(minimum: 110), spacing: 3)]
+    private let columns = [GridItem(.adaptive(minimum: 110), spacing: 2)]
     /// iOS can fail to answer a delete request, so waiting must not trap anyone here.
     private var isLocked: Bool { model.isEmptying && !model.isDeleteSlow }
 
@@ -20,9 +21,20 @@ struct ChuteView: View {
             .background(Color.canvas.ignoresSafeArea())
             .navigationTitle("Trash")
             .navigationBarTitleDisplayMode(.inline)
+            .overlay(alignment: .bottom) { ToastView(toast: $toast).padding(.bottom, model.chute.isEmpty ? 24 : 110) }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Close") { dismiss() }.disabled(isLocked)
+                }
+                if !model.chute.isEmpty {
+                    ToolbarItem(placement: .primaryAction) {
+                        Menu {
+                            Button { putAllBack() } label: { Label("Put All Back", systemImage: "arrow.uturn.backward") }
+                        } label: { Image(systemName: "ellipsis") }
+                            .disabled(model.isEmptying)
+                            .accessibilityLabel("More")
+                            .accessibilityIdentifier("chuteMore")
+                    }
                 }
             }
         }
@@ -30,10 +42,18 @@ struct ChuteView: View {
         .appFont()
         .interactiveDismissDisabled(isLocked)
         .task(id: model.chute.count) {
-            let assets = await PhotoLibrary.withHiddenFrames(model.chute.map(\.asset))
+            let assets = await model.withHiddenFrames(model.chute)
             if !Task.isCancelled { hiddenFrames = assets.count - model.chute.count }
             let sizes = await SizeIndex.shared.sizes(of: assets)
             if !Task.isCancelled { bytes = sizes.values.reduce(0, +) }
+        }
+    }
+
+    private func putAllBack() {
+        let items = model.chute
+        let changed = model.setQueued(false, for: items)
+        toast = Toast("\(itemCount(changed.count)) put back") {
+            model.setQueued(true, for: changed.compactMap { model.item($0) })
         }
     }
 
@@ -53,10 +73,9 @@ struct ChuteView: View {
                 .font(.subheadline.monospacedDigit())
                 .foregroundColor(.subdued)
                 .padding(.vertical, 8)
-            LazyVGrid(columns: columns, spacing: 3) {
+            LazyVGrid(columns: columns, spacing: 2) {
                 ForEach(model.chute) { tile($0) }
             }
-            .padding(.horizontal, 3)
         }
         .disabled(model.isEmptying)
         .safeAreaInset(edge: .bottom) { footer }
@@ -74,7 +93,6 @@ struct ChuteView: View {
                     .font(.caption.weight(.semibold).monospacedDigit())
                     .foregroundColor(.white).shadow(radius: 2).padding(7)
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
         .buttonStyle(CardButtonStyle())
         .accessibilityLabel(item.spoken)
@@ -86,19 +104,25 @@ struct ChuteView: View {
                     .frame(width: 28, height: 28).background(.black.opacity(0.65), in: Circle())
                     .frame(width: 44, height: 44).contentShape(Rectangle())
             }
-            .accessibilityLabel("Put back")
+            .accessibilityLabel("Put back, \(item.moment)")
             .accessibilityIdentifier("putBack")
         }
     }
 
     private var footer: some View {
         let favourites = model.chute.filter { model.isFavourite($0) }.count
+        let waiting = model.shrunkWaiting
         return VStack(spacing: 10) {
             if model.isDeleteSlow {
                 Text("Still waiting for iOS. You can close this and keep reviewing. If nothing happens, reopen PhotoChute; your trash is saved.")
                     .font(.footnote)
             } else if favourites > 0 {
                 Label("Includes \(favourites.formatted()) of your favourites", systemImage: "heart.fill")
+                    .font(.footnote)
+            }
+            if waiting.count > 0 {
+                Label("\(sizeText(waiting.bytes)) saved by \(waiting.count.formatted()) smaller \(waiting.count == 1 ? "copy" : "copies")",
+                      systemImage: "arrow.down.right.and.arrow.up.left")
                     .font(.footnote)
             }
             if hiddenFrames > 0 {
@@ -117,6 +141,11 @@ struct ChuteView: View {
         }
         .multilineTextAlignment(.center)
         .padding(16)
-        .background(.bar)
+        .background {
+            LinearGradient(stops: [
+                .init(color: .canvas.opacity(0), location: 0), .init(color: .canvas.opacity(0.95), location: 0.3),
+            ], startPoint: .top, endPoint: .bottom)
+            .ignoresSafeArea()
+        }
     }
 }

@@ -20,7 +20,7 @@ struct RootView: View {
         .preferredColorScheme(.dark)
         .appFont()
         .task { await model.start() }
-        .onChange(of: scenePhase) { phase in if phase != .active { model.saveNow() } }
+        .onChange(of: scenePhase) { _, phase in if phase != .active { model.saveNow() } }
         .fullScreenCover(isPresented: Binding(
             get: { model.deck != nil }, set: { if !$0 { model.closeDeck() } }
         )) { DeckView(model: model) }
@@ -28,30 +28,55 @@ struct RootView: View {
 
     private var tabs: some View {
         TabView {
-            ReviewView(model: model, feed: model.feed).tabItem { Label("Review", systemImage: "rectangle.stack.fill") }
+            ReviewView(model: model, feed: model.feed).tabItem { Label("Review", systemImage: "hand.draw.fill") }
             PhotosView(model: model).tabItem { Label("Photos", systemImage: "square.grid.2x2.fill") }
-            AlbumsView(model: model, feed: model.feed).tabItem { Label("Albums", systemImage: "square.stack.fill") }
+            AlbumsView(model: model, feed: model.feed).tabItem { Label("Albums", systemImage: "rectangle.stack.fill") }
             InsightsView(model: model, feed: model.feed).tabItem { Label("Insights", systemImage: "chart.bar.fill") }
         }
         .tint(.white)
     }
 
     private var welcome: some View {
-        VStack(spacing: 20) {
-            Spacer()
-            Image(systemName: "photo.stack.fill").font(.system(size: 72)).foregroundColor(.white)
-            Text("Clean up your photos,\none swipe at a time").font(.largeTitle.bold())
-            Text("Swipe left to keep. Swipe up for the trash. Nothing is deleted until you empty the trash.")
-                .foregroundColor(.subdued)
-            Spacer()
+        ScrollView {
+            VStack(spacing: 28) {
+                Image(systemName: "photo.stack.fill").font(.system(size: 64)).foregroundColor(.white)
+                    .padding(.top, 48)
+                Text("Clean up your photos").font(.largeTitle.bold()).multilineTextAlignment(.center)
+                VStack(spacing: 10) {
+                    gesture("arrow.left", "Swipe left", "Keep it and see the next one")
+                    gesture("arrow.up", "Swipe up", "Move it to the trash")
+                    gesture("arrow.right", "Swipe right", "Look back")
+                }
+                Text("Nothing is deleted until you empty the trash. Your photos never leave your iPhone.")
+                    .foregroundColor(.subdued).multilineTextAlignment(.center)
+            }
+            .padding(24)
+            .frame(maxWidth: 500)
+            .frame(maxWidth: .infinity)
+        }
+        .safeAreaInset(edge: .bottom) {
             Button { Task { await model.askForAccess() } } label: {
-                Text("Continue").font(.headline).foregroundColor(.black).frame(maxWidth: .infinity, minHeight: 54)
+                Text("Continue").font(.headline).foregroundColor(.black).frame(maxWidth: 452, minHeight: 54)
             }
             .buttonStyle(TileButtonStyle(fill: .white))
             .accessibilityIdentifier("welcomeContinue")
+            .padding(24)
         }
-        .multilineTextAlignment(.center)
-        .padding(24)
+    }
+
+    private func gesture(_ icon: String, _ title: String, _ text: String) -> some View {
+        HStack(spacing: 16) {
+            Image(systemName: icon).font(.title2.bold())
+                .foregroundColor(icon == "arrow.up" ? .queued : icon == "arrow.left" ? .kept : .white).frame(width: 40)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.headline)
+                Text(text).font(.subheadline).foregroundColor(.subdued)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(16)
+        .background(Color.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .accessibilityElement(children: .combine)
     }
 
     private var denied: some View {
@@ -93,17 +118,17 @@ struct ChuteButton: View {
         Button { isOpen = true } label: {
             HStack(spacing: 6) {
                 Image(systemName: isEmpty ? "trash" : "trash.fill")
-                Text(model.chute.count.formatted()).monospacedDigit()
+                if !isEmpty { Text(model.chute.count.formatted()).monospacedDigit() }
             }
             .font(.subheadline.weight(.semibold))
             .foregroundColor(.white)
             .padding(.horizontal, 6)
-            .frame(minHeight: 44)
+            .frame(minWidth: 44, minHeight: 44)
             .contentShape(Rectangle())
         }
         .accessibilityLabel("Trash, \(itemCount(model.chute.count))")
         .accessibilityIdentifier("chute")
-        .onChange(of: isOpen, perform: onOpenChange)
+        .onChange(of: isOpen) { _, isOpen in onOpenChange(isOpen) }
         .sheet(isPresented: $isOpen) { ChuteView(model: model) }
     }
 }

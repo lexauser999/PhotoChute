@@ -4,32 +4,53 @@ import SwiftUI
 struct DeckView: View {
     @ObservedObject var model: GalleryModel
     @StateObject private var parts = Parts()
-    @State private var showsGallery = false
-    @State private var toast: String?
-    @State private var infoItem: Item?
-    @State private var shrinkItem: Item?
+    @State private var toast: Toast?
+    @State private var sheet: Sheet?
+    @State private var burst: Item?
+    /// Explains the gestures until they have been used a few times.
+    @AppStorage("swipesMade") private var swipesMade = 0
     @Environment(\.scenePhase) private var scenePhase
 
     /// Created once and kept. Not observed here, so playback never redraws the deck.
     private final class Parts: ObservableObject {
         let media: MediaController
         let stage: StageHandle
+        let arm: Arm
         @MainActor init() {
             media = MediaController()
             stage = StageHandle()
+            arm = Arm()
+        }
+    }
+
+    /// What letting go would do. Only the buttons watch this.
+    final class Arm: ObservableObject { @Published var decision: Decision? }
+
+    private enum Sheet: Identifiable {
+        case gallery, month(Month), info(Item), shrink(Item), albums(Item), chute
+
+        var id: String {
+            switch self {
+            case .gallery: return "gallery"
+            case .month: return "month"
+            case .info: return "info"
+            case .shrink: return "shrink"
+            case .albums: return "albums"
+            case .chute: return "chute"
+            }
         }
     }
 
     var body: some View {
         // Stays filled in while the cover slides away.
-        let deck = model.deck ?? Deck(scope: .all, ids: [], isQueued: { _ in false })
+        let deck = model.deck ?? Deck(scope: .all, ids: [], isSkipped: { _ in false })
         let current = model.item(deck.current)
         VStack(spacing: 12) {
-            header(deck, current)
+            header(deck)
             // Everything around the card keeps its height. If the card changed size with every photo,
             // it would jump while the next one slides in.
             if let shown = current ?? model.item(deck.previous) {
-                details(shown).opacity(current == nil ? 0 : 1).accessibilityHidden(current == nil)
+                details(shown, deck).opacity(current == nil ? 0 : 1).accessibilityHidden(current == nil)
             }
             ZStack {
                 if current == nil, model.deck != nil { finished(deck) }
@@ -37,24 +58,21 @@ struct DeckView: View {
                     front: model.upcoming(),
                     previous: model.item(deck.previous),
                     handle: parts.stage,
+                    canDecide: { model.canDecide($0, $1) },
                     onDecide: decide,
                     onBack: { model.goBack() },
                     onUndo: undo,
                     onTap: open,
-                    onTopChange: { card in
-                        // Called while views update, so publishing has to wait.
-                        Task { @MainActor in parts.media.show(card?.item, in: card?.mediaHost) }
-                    }
+                    onArm: { parts.arm.decision = $0 },
+                    // Called while views update, so publishing has to wait.
+                    onTopChange: { _ in Task { @MainActor in play() } }
                 )
                 .allowsHitTesting(current != nil)
                 .accessibilityHidden(current == nil)
                 VStack {
                     Spacer()
-                    if let toast {
-                        Text(toast).font(.subheadline.weight(.semibold)).foregroundColor(.white)
-                            .padding(.horizontal, 16).frame(minHeight: 40)
-                            .background(.black.opacity(0.8), in: Capsule())
-                            .accessibilityIdentifier("toast")
+                    if toast != nil {
+                        ToastView(toast: $toast)
                     } else if !deck.hasMoved, current != nil, let resume = model.resumePoint {
                         Button { model.jump(to: resume.id) } label: {
                             Label("Continue at \(resume.number.formatted()) of \(deck.ids.count.formatted())", systemImage: "arrow.right")
@@ -66,14 +84,14 @@ struct DeckView: View {
                         .accessibilityIdentifier("resume")
                     }
                 }
-                .padding(.bottom, 16)
+                .padding(.bottom, 24)
             }
             .zIndex(1)
             ZStack {
                 Color.clear
                 if let current {
                     MediaBar(media: parts.media)
-                    if !deck.hasMoved, current.info.kind == .photo {
+                    if swipesMade < 10, current.info.kind == .photo {
                         Text("Left to keep, up for the trash, right to go back")
                             .font(.footnote).foregroundColor(.subdued).lineLimit(1).minimumScaleFactor(0.7)
                     }
@@ -86,23 +104,41 @@ struct DeckView: View {
         .foregroundColor(.white)
         .background(Color.canvas.ignoresSafeArea())
         .preferredColorScheme(.dark)
-        .onChange(of: scenePhase) { parts.media.pause($0 != .active, for: .background) }
+        .onAppear {
+            let stage = parts.stage
+            parts.media.isBusy = { stage.view?.isBusy ?? false }
+        }
+        .onChange(of: scenePhase) { _, phase in parts.media.pause(phase != .active, for: .background) }
         .onDisappear { parts.media.stop() }
         .appFont()
-        .sheet(item: $infoItem) { InfoView(item: $0) }
-        .sheet(item: $shrinkItem) { ShrinkView(item: $0, model: model) }
-        .onChange(of: shrinkItem != nil) { parts.media.pause($0, for: .covered) }
-        .onChange(of: showsGallery) { parts.media.pause($0, for: .covered) }
-        .sheet(isPresented: $showsGallery) {
-            JumpSheet(model: model, scope: deck.scope, isDeck: true, current: deck.current) { model.jump(to: $0.id) }
+        .onReceive(model.shrinks.finished) { toast = Toast($0) }
+        .onChange(of: sheet?.id) { _, id in parts.media.pause(id != nil, for: .covered) }
+        .onChange(of: burst?.id) { _, id in parts.media.pause(id != nil, for: .covered) }
+        .fullScreenCover(item: $burst) { BurstView(item: $0, model: model) { toast = Toast($0) } }
+        .sheet(item: $sheet) { sheet in
+            switch sheet {
+            case .gallery:
+                JumpSheet(model: model, scope: deck.scope, isDeck: true, current: deck.current) { model.jump(to: $0.id) }
+            case .month(let month):
+                JumpSheet(model: model, scope: .month(month), current: deck.current) { model.review(.month(month), from: $0.id) }
+            case .info(let item): InfoView(item: item)
+            case .shrink(let item): ShrinkView(items: [item], model: model)
+            case .albums(let item): AlbumPicker(items: [item], model: model) { toast = Toast($0) }
+            case .chute: ChuteView(model: model)
+            }
         }
     }
 
-    private func decide(_ decision: Decision, _ item: Item) -> Bool {
+    private func play() {
+        let card = parts.stage.view?.topCard
+        parts.media.show(card?.item, in: card?.mediaHost, next: model.upcoming().dropFirst().first)
+    }
+
+    private func decide(_ decision: Decision, _ item: Item) {
         let wasQueued = model.isQueued(item.id)
-        guard model.swipe(decision, item) else { return false }
-        if wasQueued, decision == .keep { show("Taken out of the trash") }
-        return true
+        model.swipe(decision, item)
+        if swipesMade < 10 { swipesMade += 1 }
+        if wasQueued, decision == .keep { toast = Toast("Taken out of the trash") }
     }
 
     /// The card slides back in if it is the one that left last. Otherwise the deck just goes there.
@@ -116,36 +152,30 @@ struct DeckView: View {
             Haptics.tick()
         }
         if model.isQueued(last.id) != wasQueued {
-            show(wasQueued ? "Taken out of the trash" : "Back in the trash")
-        }
-    }
-
-    private func show(_ text: String) {
-        withAnimation(.easeOut(duration: 0.2)) { toast = text }
-        UIAccessibility.post(notification: .announcement, argument: text)
-        Task {
-            try? await Task.sleep(nanoseconds: 1_800_000_000)
-            if toast == text { withAnimation { toast = nil } }
+            toast = Toast(wasQueued ? "Taken out of the trash" : "Back in the trash")
         }
     }
 
     private func open(_ item: Item) {
         parts.media.pause(true, for: .covered)
-        Viewer.open(model.deck?.ids ?? [item.id], at: item.id, model: model) { last in
+        Viewer.open(model.deck?.ids ?? [item.id], at: item.id, model: model) { last, passed in
             parts.media.pause(false, for: .covered)
+            // Paging through them counts as looking, just like swiping.
+            model.markSeen(passed.subtracting([last]))
             // Carries on from the last item looked at, unless it was just put in the trash.
             if !model.isQueued(last) { model.jump(to: last) }
+            // The same card may still be on top, but its video was stopped while it was covered.
+            Task { @MainActor in if parts.media.item == nil { play() } }
         }
     }
 
     // MARK: Pieces
 
-    private func header(_ deck: Deck, _ current: Item?) -> some View {
+    private func header(_ deck: Deck) -> some View {
         ZStack {
-            Button { showsGallery = true } label: {
+            Button { sheet = .gallery } label: {
                 VStack(spacing: 1) {
-                    // In the whole library, the month says more than "All items".
-                    JumpTitle(text: deck.scope == .all ? current?.info.month.title ?? deck.scope.title : deck.scope.title)
+                    JumpTitle(text: deck.scope.title)
                     Text("\(min(deck.position + 1, deck.ids.count).formatted()) of \(deck.ids.count.formatted())")
                         .font(.subheadline.monospacedDigit())
                         .foregroundColor(.subdued)
@@ -157,22 +187,23 @@ struct DeckView: View {
             .accessibilityElement(children: .combine)
             .accessibilityHint("Shows all of them, to go to one")
             .accessibilityIdentifier("deckTitle")
-            .padding(.horizontal, 92)
-            HStack {
+            .padding(.horizontal, 96)
+            HStack(spacing: 0) {
                 Button { model.closeDeck() } label: {
                     Image(systemName: "xmark").font(.headline).frame(width: 44, height: 44).contentShape(Rectangle())
                 }
                 .accessibilityLabel("Close")
                 .accessibilityIdentifier("closeDeck")
-                ShrinkButton(model: model)
                 Spacer()
+                ShrinkButton(model: model)
                 ChuteButton(model: model) { parts.media.pause($0, for: .covered) }
             }
         }
-        .padding(.horizontal, 16)
+        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+        .padding(.horizontal, 12)
     }
 
-    private func details(_ item: Item) -> some View {
+    private func details(_ item: Item, _ deck: Deck) -> some View {
         let isFavourite = model.isFavourite(item)
         return HStack(spacing: 4) {
             VStack(alignment: .leading, spacing: 5) {
@@ -181,9 +212,9 @@ struct DeckView: View {
                 ZStack(alignment: .leading) {
                     // Holds the height while the size is still being read.
                     Pill(text: " ").hidden()
-                    FactPills(model: model, item: item)
+                    FactPills(model: model, item: item) { sheet = .shrink(item) }
                 }
-                .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+                .dynamicTypeSize(...DynamicTypeSize.xLarge)
             }
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("date")
@@ -195,87 +226,150 @@ struct DeckView: View {
                 }
                 .accessibilityLabel(isFavourite ? "Remove from favourites" : "Favourite")
                 .accessibilityIdentifier("favourite")
-                ShareButton(items: { [item] }) { icon("square.and.arrow.up") }
-                Menu {
-                    Button { infoItem = item } label: { Label("Info", systemImage: "info.circle") }
-                    if item.info.kind == .video {
-                        Button { shrinkItem = item } label: {
-                            Label("Make Smaller", systemImage: "arrow.down.right.and.arrow.up.left")
-                        }
-                    }
-                } label: { icon("ellipsis") }
+                Button { sheet = .albums(item) } label: { icon("rectangle.stack.badge.plus") }
+                    .accessibilityLabel("Add to album")
+                    .accessibilityIdentifier("addToAlbum")
+                Menu { more(item, deck) } label: { icon("ellipsis") }
                     .accessibilityLabel("More")
                     .accessibilityIdentifier("more")
             }
+            .dynamicTypeSize(...DynamicTypeSize.xxLarge)
         }
         .padding(.leading, 16)
         .padding(.trailing, 8)
     }
 
-    private func icon(_ name: String) -> some View {
-        Image(systemName: name).font(.title3).frame(width: 42, height: 44).contentShape(Rectangle())
+    /// First what belongs to this item, then what belongs to the whole set.
+    @ViewBuilder private func more(_ item: Item, _ deck: Deck) -> some View {
+        Section {
+            Button { Task { await share([item]) } } label: { Label("Share", systemImage: "square.and.arrow.up") }
+            Button { sheet = .info(item) } label: { Label("Info", systemImage: "info.circle") }
+            if item.info.kind == .video {
+                Button { sheet = .shrink(item) } label: {
+                    Label("Make Smaller", systemImage: "arrow.down.right.and.arrow.up.left")
+                }
+            }
+            if item.info.kind == .livePhoto {
+                Button { sheet = .shrink(item) } label: { Label("Keep Only the Photo", systemImage: "livephoto.slash") }
+            }
+            if item.info.isBurst {
+                Button { burst = item } label: { Label("Choose Frames", systemImage: "square.stack.3d.down.right") }
+            }
+        }
+        Section {
+            if let resume = model.resumePoint {
+                Button { model.jump(to: resume.id) } label: {
+                    Label("Continue at \(resume.number.formatted())", systemImage: "arrow.right")
+                }
+            }
+            if deck.scope != .month(item.info.month) {
+                Button { sheet = .month(item.info.month) } label: {
+                    Label("Show \(item.info.month.title)", systemImage: "calendar")
+                }
+            }
+            Button { model.reverseDeck() } label: { Label("Reverse Order", systemImage: "arrow.up.arrow.down") }
+            Toggle(isOn: Binding(get: { model.skipsKept }, set: { model.setSkipsKept($0) })) {
+                Label("Skip Kept Items", systemImage: "forward")
+            }
+            Button { model.startOver() } label: { Label("Start Over", systemImage: "arrow.counterclockwise") }
+        }
     }
 
+    private func icon(_ name: String) -> some View {
+        Image(systemName: name).font(.title3).frame(width: 44, height: 44).contentShape(Rectangle())
+    }
+
+    /// At the end there is nothing left to decide, only something to take back.
     private func controls(_ deck: Deck, _ current: Item?) -> some View {
         HStack(spacing: 12) {
-            control("Keep", icon: "checkmark", color: .kept) { parts.stage.view?.decide(.keep) }
-                .disabled(current == nil)
-            control("Undo", icon: "arrow.uturn.backward", color: .white) { undo() }
+            if current != nil {
+                Control(title: "Keep", id: "keep", icon: "checkmark", color: .kept, decision: .keep, arm: parts.arm) {
+                    parts.stage.view?.decide(.keep)
+                }
+            }
+            Control(title: "Undo", id: "undo", icon: "arrow.uturn.backward", color: .white, arm: parts.arm) { undo() }
                 // While iOS deletes the chute, nothing in it can come back.
                 .disabled(deck.actions.isEmpty || model.isEmptying)
-            control("Trash", id: "queue", icon: "trash.fill", color: .queued) { parts.stage.view?.decide(.chute) }
-                .disabled(current == nil)
+            if current != nil {
+                Control(title: "Trash", id: "queue", icon: "trash.fill", color: .queued, decision: .chute, arm: parts.arm) {
+                    parts.stage.view?.decide(.chute)
+                }
                 .accessibilityHint("Nothing is deleted yet")
+            }
         }
         .padding(.horizontal, 16)
         .padding(.bottom, 8)
     }
 
-    private func control(
-        _ title: String, id: String? = nil, icon: String, color: Color, action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            VStack(spacing: 4) {
-                Image(systemName: icon).font(.title3.bold()).foregroundColor(color).frame(height: 26)
-                Text(title).font(.caption.weight(.medium)).lineLimit(1).minimumScaleFactor(0.6)
+    /// Lights up when letting go of the card would do the same as this button.
+    private struct Control: View {
+        let title: String
+        let id: String
+        let icon: String
+        let color: Color
+        var decision: Decision?
+        @ObservedObject var arm: Arm
+        let action: () -> Void
+
+        var body: some View {
+            let isLit = decision != nil && arm.decision == decision
+            Button(action: action) {
+                VStack(spacing: 4) {
+                    Image(systemName: icon).font(.title3.bold()).foregroundColor(color).frame(height: 26)
+                    Text(title).font(.caption.weight(.medium)).lineLimit(1).minimumScaleFactor(0.8)
+                }
+                .frame(maxWidth: .infinity, minHeight: 62)
+                .dynamicTypeSize(...DynamicTypeSize.xLarge)
             }
-            .frame(maxWidth: .infinity, minHeight: 62)
+            .buttonStyle(TileButtonStyle(fill: isLit ? Color(white: 0.3) : .surface))
+            .animation(.easeOut(duration: 0.12), value: isLit)
+            .accessibilityLabel(title)
+            .accessibilityIdentifier(id)
         }
-        .buttonStyle(TileButtonStyle())
-        .accessibilityLabel(title)
-        .accessibilityIdentifier(id ?? title.lowercased())
     }
 
     private func finished(_ deck: Deck) -> some View {
         let queued = deck.ids.filter { model.isQueued($0) }.count
         var next: Month?
-        if case .month(let month) = deck.scope { next = model.month(after: month) }
-        return VStack(spacing: 16) {
-            Image(systemName: "checkmark.circle.fill").font(.system(size: 64)).foregroundColor(.kept)
-            Text(deck.ids.isEmpty ? "Nothing to review" : "End of \(deck.scope.title)").font(.title.bold())
-            if queued > 0 {
-                Text("\(itemCount(queued)) in the trash").foregroundColor(.subdued)
-            }
-            VStack(spacing: 10) {
-                if let next {
-                    wideButton("Continue with \(next.title)", fill: .white, text: .black) {
-                        model.review(.month(next), isReversed: deck.isReversed)
-                    }
-                }
-                wideButton("Back to overview", fill: .surface, text: .white) { model.closeDeck() }
-            }
-            .padding(.top, 8)
+        var title = "That was everything"
+        if case .month(let month) = deck.scope {
+            next = model.month(after: month)
+            title = "\(month.title) is done"
         }
-        .multilineTextAlignment(.center)
-        .padding(24)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        return ScrollView {
+            VStack(spacing: 16) {
+                Image(systemName: "checkmark.circle.fill").font(.system(size: 64)).foregroundColor(.kept)
+                Text(deck.ids.isEmpty ? "Nothing to review" : title).font(.title.bold())
+                VStack(spacing: 10) {
+                    if let next {
+                        wideButton("Continue with \(next.title)", fill: .white, text: .black) {
+                            model.review(.month(next), isReversed: deck.isReversed)
+                        }
+                    }
+                    if queued > 0 {
+                        wideButton("Open the trash, \(itemCount(queued))", fill: .surface, text: .white) { sheet = .chute }
+                            .accessibilityIdentifier("finishedChute")
+                    }
+                    wideButton("Done", fill: next == nil && queued == 0 ? .white : .surface,
+                               text: next == nil && queued == 0 ? .black : .white) { model.closeDeck() }
+                        .accessibilityIdentifier("finishedClose")
+                }
+                .padding(.top, 8)
+            }
+            .multilineTextAlignment(.center)
+            .padding(24)
+            .frame(maxWidth: .infinity)
+        }
+        .defaultScrollAnchor(.center)
+        .scrollBounceBehavior(.basedOnSize)
     }
 
     private func wideButton(
         _ title: String, fill: Color, text: Color, action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            Text(title).font(.headline).foregroundColor(text).frame(maxWidth: 320, minHeight: 52)
+            Text(title).font(.headline.monospacedDigit()).foregroundColor(text).lineLimit(1).minimumScaleFactor(0.7)
+                .padding(.horizontal, 12).frame(maxWidth: 320, minHeight: 52)
         }
         .buttonStyle(TileButtonStyle(fill: fill))
     }

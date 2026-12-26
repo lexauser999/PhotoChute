@@ -23,9 +23,6 @@ struct AlbumsView: View {
                             let summary = model.summary(of: category)
                             NavigationLink(value: Scope.category(category)) {
                                 CoverCard(asset: summary?.cover, title: category.title, count: summary?.count ?? 0)
-                                    .overlay(alignment: .topLeading) {
-                                        Image(systemName: category.icon).font(.headline).padding(14)
-                                    }
                                     .frame(height: 140)
                             }
                             .buttonStyle(CardButtonStyle())
@@ -49,7 +46,7 @@ struct AlbumsView: View {
                     if own.isEmpty {
                         Text(model.isLimited
                             ? "Albums need access to all photos."
-                            : "Albums you make in the Photos app show up here.")
+                            : "Albums you make show up here.")
                             .foregroundColor(.subdued)
                     }
                     LazyVGrid(columns: columns, spacing: 18) {
@@ -69,7 +66,7 @@ struct AlbumsView: View {
     }
 
     private func heading(_ text: String) -> some View {
-        Text(text).font(.title2.bold()).padding(.top, 20)
+        Text(text).font(.title2.bold()).padding(.top, 20).accessibilityAddTraits(.isHeader)
     }
 
     private func row(_ title: String, icon: String, count: Int, scope: Scope) -> some View {

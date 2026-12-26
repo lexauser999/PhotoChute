@@ -6,10 +6,11 @@ import SwiftUI
 @MainActor
 enum Viewer {
     static func open(
-        _ ids: [String], at id: String, model: GalleryModel, onClose: @escaping (String) -> Void = { _ in }
+        _ ids: [String], at id: String, model: GalleryModel,
+        onClose: @escaping (_ last: String, _ passed: Set<String>) -> Void = { _, _ in }
     ) {
         guard let index = ids.firstIndex(of: id), let front = Presenter.front else { return }
-        let state = ViewerState(ids: ids, index: index)
+        let state = ViewerState(ids: ids, index: index) { model.item($0) }
         let host = UIHostingController(rootView: ViewerView(model: model, state: state, onClose: onClose))
         host.modalPresentationStyle = .fullScreen
         host.view.backgroundColor = .black
@@ -26,14 +27,20 @@ enum Viewer {
 @MainActor
 final class ViewerState: ObservableObject {
     let ids: [String]
-    @Published var index: Int
+    let item: (String) -> Item?
+    @Published var index: Int { didSet { passed.insert(ids[oldValue]) } }
+    /// What was looked at before the item on screen.
+    private(set) var passed: Set<String> = []
     @Published var showsControls = true
     let media = MediaController()
     var close: () -> Void = {}
+    /// Goes to another page without swiping.
+    var go: (Int) -> Void = { _ in }
     var id: String { ids[index] }
 
-    init(ids: [String], index: Int) {
+    init(ids: [String], index: Int, item: @escaping (String) -> Item?) {
         self.ids = ids
+        self.item = item
         self.index = index
     }
 }
@@ -41,13 +48,14 @@ final class ViewerState: ObservableObject {
 struct ViewerView: View {
     @ObservedObject var model: GalleryModel
     @ObservedObject var state: ViewerState
-    let onClose: (String) -> Void
+    let onClose: (String, Set<String>) -> Void
+    @Environment(\.verticalSizeClass) private var height
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            Pager(model: model, state: state).ignoresSafeArea()
+            Pager(state: state).ignoresSafeArea()
             if let item = model.item(state.id) {
                 VStack(spacing: 0) {
                     top(item)
@@ -66,14 +74,15 @@ struct ViewerView: View {
         .onDisappear {
             AppDelegate.allowLandscape(false)
             state.media.stop()
-            onClose(state.id)
+            onClose(state.id, state.passed)
         }
         .accessibilityAction(.escape) { state.close() }
     }
 
     private func top(_ item: Item) -> some View {
         let isQueued = model.isQueued(item.id)
-        return HStack {
+        let isFavourite = model.isFavourite(item)
+        return HStack(spacing: 8) {
             Button { state.close() } label: { round("chevron.down") }
                 .accessibilityLabel("Close")
                 .accessibilityIdentifier("closeViewer")
@@ -88,6 +97,12 @@ struct ViewerView: View {
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("viewerDate")
             Spacer()
+            Button {
+                Haptics.tick()
+                model.setFavourite(!isFavourite, for: [item])
+            } label: { round(isFavourite ? "heart.fill" : "heart") }
+                .accessibilityLabel(isFavourite ? "Remove from favourites" : "Favourite")
+                .accessibilityIdentifier("viewerFavourite")
             // Zooming in is often what decides it.
             Button {
                 Haptics.tick()
@@ -97,6 +112,8 @@ struct ViewerView: View {
                 .accessibilityIdentifier("viewerChute")
         }
         .padding(.horizontal, 12)
+        // Held sideways, there is no status bar to keep a distance.
+        .padding(.top, height == .compact ? 12 : 0)
         .padding(.bottom, 24)
         .background {
             LinearGradient(colors: [.black.opacity(0.7), .clear], startPoint: .top, endPoint: .bottom)
@@ -126,11 +143,10 @@ struct ViewerView: View {
 // MARK: Pages
 
 /// Makes a page only when it is needed, so the number of photos doesn't matter.
-private struct Pager: UIViewControllerRepresentable {
-    let model: GalleryModel
+struct Pager: UIViewControllerRepresentable {
     let state: ViewerState
 
-    func makeCoordinator() -> Coordinator { Coordinator(model: model, state: state) }
+    func makeCoordinator() -> Coordinator { Coordinator(state: state) }
 
     func makeUIViewController(context: Context) -> UIPageViewController {
         let pager = UIPageViewController(
@@ -151,23 +167,27 @@ private struct Pager: UIViewControllerRepresentable {
     @MainActor
     final class Coordinator: NSObject, UIPageViewControllerDataSource, UIPageViewControllerDelegate,
         UIGestureRecognizerDelegate {
-        let model: GalleryModel
         let state: ViewerState
         private weak var pager: UIPageViewController?
 
-        init(model: GalleryModel, state: ViewerState) {
-            self.model = model
-            self.state = state
+        init(state: ViewerState) { self.state = state }
+
+        private func go(to index: Int) {
+            guard let pager, index != state.index, let page = page(index) else { return }
+            // Without movement, two similar photos can be compared like a flip book.
+            pager.setViewControllers([page], direction: .forward, animated: false)
+            state.index = index
+            play(page)
         }
 
-        func page(_ index: Int) -> PageController? {
-            guard state.ids.indices.contains(index), let item = model.item(state.ids[index]) else { return nil }
+        fileprivate func page(_ index: Int) -> PageController? {
+            guard state.ids.indices.contains(index), let item = state.item(state.ids[index]) else { return nil }
             let page = PageController(item: item, index: index)
             page.onTap = { [weak state] in state?.showsControls.toggle() }
             return page
         }
 
-        func play(_ page: PageController) { state.media.show(page.item, in: page.mediaHost) }
+        fileprivate func play(_ page: PageController) { state.media.show(page.item, in: page.mediaHost) }
 
         func pageViewController(
             _ pager: UIPageViewController, viewControllerBefore controller: UIViewController
@@ -190,6 +210,7 @@ private struct Pager: UIViewControllerRepresentable {
 
         func addDrag(to pager: UIPageViewController) {
             self.pager = pager
+            state.go = { [weak self] in self?.go(to: $0) }
             let pan = UIPanGestureRecognizer(target: self, action: #selector(dragged))
             pan.maximumNumberOfTouches = 1
             pan.delegate = self

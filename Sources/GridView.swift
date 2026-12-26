@@ -5,6 +5,8 @@ import SwiftUI
 struct GridView: UIViewControllerRepresentable {
     let model: GalleryModel
     let items: [Item]
+    /// Another one whenever the items change.
+    let version: UUID
     let hasMonths: Bool
     var bottomSpace: CGFloat = 0
     @Binding var isSelecting: Bool
@@ -23,8 +25,9 @@ struct GridView: UIViewControllerRepresentable {
         grid.onPick = onPick
         grid.bottomSpace = bottomSpace
         grid.onSelect = { selected = $0 }
-        grid.show(items, hasMonths: hasMonths)
+        grid.show(items, version: version, hasMonths: hasMonths)
         grid.setSelecting(isSelecting)
+        grid.setSelected(selected)
         grid.reveal(model.lastExit)
     }
 }
@@ -52,6 +55,8 @@ final class GridController: UICollectionViewController, UICollectionViewDataSour
 
     private let model: GalleryModel
     private var items: [Item] = []
+    private var indexByID: [String: Int] = [:]
+    private var version: UUID?
     private var sections: [Section] = []
     private var pixels = CGSize.zero
     private var laidOutWidth: CGFloat = 0
@@ -112,11 +117,14 @@ final class GridController: UICollectionViewController, UICollectionViewDataSour
 
     // MARK: Contents
 
-    func show(_ new: [Item], hasMonths: Bool) {
-        // The same photos with a new heart or decision only need their marks redrawn.
+    func show(_ new: [Item], version: UUID, hasMonths: Bool) {
+        // A new heart or decision only needs the marks redrawn.
+        if version == self.version { return refreshMarks() }
+        self.version = version
         let isSame = new.count == items.count && zip(new, items).allSatisfy { $0.id == $1.id }
         items = new
         if isSame { return refreshMarks() }
+        indexByID = Dictionary(new.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
         let chosen = selectedIDs
         sections = []
         if hasMonths {
@@ -151,7 +159,7 @@ final class GridController: UICollectionViewController, UICollectionViewDataSour
         }
         cell?.mark(
             note: isSmall ? nil : note, isFavourite: model.isFavourite(item) && !isSmall,
-            isQueued: model.isQueued(item.id), isCurrent: item.id == focus)
+            isQueued: model.isQueued(item.id), hasRoom: !isSmall || !isEditing, isCurrent: item.id == focus)
     }
 
     private func item(at path: IndexPath) -> Item? {
@@ -161,7 +169,7 @@ final class GridController: UICollectionViewController, UICollectionViewDataSour
     }
 
     private func path(of id: String) -> IndexPath? {
-        guard let index = items.firstIndex(where: { $0.id == id }),
+        guard let index = indexByID[id],
               let section = sections.firstIndex(where: { $0.range.contains(index) }) else { return nil }
         return IndexPath(item: index - sections[section].range.lowerBound, section: section)
     }
@@ -190,7 +198,18 @@ final class GridController: UICollectionViewController, UICollectionViewDataSour
         return header
     }
 
+    /// Without this, the cache would hold on to every tile that was ever shown.
+    override func collectionView(
+        _ view: UICollectionView, didEndDisplaying cell: UICollectionViewCell, forItemAt path: IndexPath
+    ) {
+        guard let item = item(at: path) else { return }
+        Thumbnails.manager.stopCachingImages(
+            for: [item.asset], targetSize: pixels, contentMode: .aspectFill, options: Thumbnails.options)
+    }
+
     func collectionView(_ view: UICollectionView, prefetchItemsAt paths: [IndexPath]) {
+        // Racing through years with the handle, nothing ahead stays long enough to be worth loading.
+        guard !scrubber.isActive else { return }
         Thumbnails.manager.startCachingImages(
             for: paths.compactMap { item(at: $0)?.asset }, targetSize: pixels, contentMode: .aspectFill,
             options: Thumbnails.options)
@@ -290,7 +309,7 @@ final class GridController: UICollectionViewController, UICollectionViewDataSour
     // MARK: Opening and selecting
 
     override func collectionView(_ view: UICollectionView, didSelectItemAt path: IndexPath) {
-        if isEditing { return reportSelection() }
+        if isEditing { return changeSelection(path, isOn: true) }
         view.deselectItem(at: path, animated: false)
         guard let item = item(at: path) else { return }
         if let onPick { return onPick(item) }
@@ -299,7 +318,7 @@ final class GridController: UICollectionViewController, UICollectionViewDataSour
     }
 
     override func collectionView(_ view: UICollectionView, didDeselectItemAt path: IndexPath) {
-        if isEditing { reportSelection() }
+        if isEditing { changeSelection(path, isOn: false) }
     }
 
     override func collectionView(
@@ -316,9 +335,22 @@ final class GridController: UICollectionViewController, UICollectionViewDataSour
     /// Kept up to date by every tap, because reloading the grid clears its own selection.
     private var selectedIDs: Set<String> = []
 
-    private func reportSelection() {
-        selectedIDs = Set((collectionView.indexPathsForSelectedItems ?? []).compactMap { item(at: $0)?.id })
+    /// One at a time, because sliding over tiles calls this for each of them.
+    private func changeSelection(_ path: IndexPath, isOn: Bool) {
+        guard let item = item(at: path) else { return }
+        if isOn { selectedIDs.insert(item.id) } else { selectedIDs.remove(item.id) }
         onSelect(selectedIDs)
+    }
+
+    /// For changes from outside, such as selecting everything.
+    func setSelected(_ ids: Set<String>) {
+        guard isEditing, ids != selectedIDs else { return }
+        for id in selectedIDs.subtracting(ids) {
+            if let path = path(of: id) { collectionView.deselectItem(at: path, animated: false) }
+        }
+        let new = ids.subtracting(selectedIDs)
+        selectedIDs = ids
+        select(new)
     }
 
     private func select(_ ids: Set<String>) {
@@ -332,6 +364,7 @@ final class GridController: UICollectionViewController, UICollectionViewDataSour
         guard isEditing != isSelecting else { return }
         isEditing = isSelecting
         collectionView.isEditing = isSelecting
+        refreshMarks()
         if !isSelecting {
             selectedIDs = []
             for path in collectionView.indexPathsForSelectedItems ?? [] {
@@ -382,9 +415,17 @@ final class GridController: UICollectionViewController, UICollectionViewDataSour
                     title: "Make Smaller", image: UIImage(systemName: "arrow.down.right.and.arrow.up.left")
                 ) { _ in ShrinkView.open(item, model: model) }, at: 1)
             }
+            if !model.isLimited {
+                actions.insert(UIAction(
+                    title: "Add to Album", image: UIImage(systemName: "rectangle.stack.badge.plus")
+                ) { _ in
+                    Presenter.front?.present(
+                        UIHostingController(rootView: AlbumPicker(items: [item], model: model)), animated: true)
+                }, at: 1)
+            }
             if scope == .all {
                 actions.insert(UIAction(
-                    title: "Review \(item.info.month.title)", image: UIImage(systemName: "rectangle.stack")
+                    title: "Review \(item.info.month.title)", image: UIImage(systemName: "hand.draw")
                 ) { _ in model.review(.month(item.info.month)) }, at: 0)
             }
             return UIMenu(children: actions)
@@ -415,7 +456,7 @@ final class Scrubber: UIView {
         layer.zPosition = 1000
         handle.backgroundColor = UIColor(white: 1, alpha: 0.85)
         handle.layer.cornerRadius = 3
-        bubble.font = .preferredFont(forTextStyle: .headline)
+        bubble.font = .rounded(17, .semibold)
         bubble.textColor = .canvas
         bubble.backgroundColor = .white
         bubble.textAlignment = .center
@@ -446,17 +487,17 @@ final class GridHeader: UICollectionReusableView {
         label.frame = bounds.insetBy(dx: 16, dy: 0)
         label.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         addSubview(label)
-        accessibilityTraits = .header
+        label.accessibilityTraits = .header
     }
 
     required init?(coder: NSCoder) { fatalError("Not used from a storyboard") }
 
     func set(_ title: String, count: Int) {
         let text = NSMutableAttributedString(string: title, attributes: [
-            .font: UIFont.preferredFont(forTextStyle: .headline), .foregroundColor: UIColor.white,
+            .font: UIFont.rounded(17, .semibold), .foregroundColor: UIColor.white,
         ])
         text.append(NSAttributedString(string: "   \(count.formatted())", attributes: [
-            .font: UIFont.preferredFont(forTextStyle: .subheadline), .foregroundColor: UIColor(white: 0.65, alpha: 1),
+            .font: UIFont.rounded(15, .regular), .foregroundColor: UIColor(white: 0.65, alpha: 1),
         ]))
         label.attributedText = text
     }
@@ -480,7 +521,7 @@ final class GridCell: UICollectionViewCell {
         imageView.contentMode = .scaleAspectFill
         imageView.clipsToBounds = true
         contentView.addSubview(imageView)
-        shade.colors = [UIColor.clear.cgColor, UIColor(white: 0, alpha: 0.6).cgColor]
+        shade.colors = [UIColor.clear.cgColor, UIColor(white: 0, alpha: 0.85).cgColor]
         contentView.layer.addSublayer(shade)
         duration.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
         duration.textColor = .white
@@ -526,12 +567,13 @@ final class GridCell: UICollectionViewCell {
         }
     }
 
-    func mark(note: String?, isFavourite: Bool, isQueued: Bool, isCurrent: Bool) {
+    func mark(note: String?, isFavourite: Bool, isQueued: Bool, hasRoom: Bool, isCurrent: Bool) {
         self.isCurrent = isCurrent
         setNeedsUpdateConfiguration()
         duration.text = note
         heart.isHidden = !isFavourite
-        queued.isHidden = !isQueued
+        // Beside the circle for selecting, small tiles only have room for the dimming.
+        queued.isHidden = !isQueued || !hasRoom
         imageView.alpha = isQueued ? 0.45 : 1
         shade.isHidden = duration.text == nil && heart.isHidden
         accessibilityValue = [isFavourite ? "favourite" : nil, isQueued ? "in the trash" : nil]

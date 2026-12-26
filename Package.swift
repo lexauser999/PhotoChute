@@ -4,7 +4,7 @@ import PackageDescription
 
 let package = Package(
     name: "ReviewCore",
-    platforms: [.macOS(.v13)],
+    platforms: [.macOS("15.0")],
     targets: [
         .target(name: "ReviewCore", path: "Sources/Core"),
         .testTarget(name: "ReviewCoreTests", dependencies: ["ReviewCore"], path: "Tests/ReviewCoreTests", exclude: ["Media"]),

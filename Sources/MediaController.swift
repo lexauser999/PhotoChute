@@ -1,12 +1,91 @@
 import AVFoundation
+import Network
 import Photos
 import PhotosUI
 import SwiftUI
 
+/// A player with its picture. There are two: one on screen, and one that gets the next video ready.
+@MainActor
+private final class Stage {
+    enum State { case empty, loading(Double?), ready, inCloud, failed }
+
+    let player = AVPlayer()
+    let view = PlayerView()
+    private(set) var id: String?
+    private(set) var state = State.empty { didSet { onChange?() } }
+    var onChange: (() -> Void)?
+    /// Getting ready didn't work out, for instance because mobile data was spared.
+    var needsLoading: Bool {
+        switch state {
+        case .empty, .inCloud, .failed: return true
+        case .loading, .ready: return false
+        }
+    }
+    private var request: PHImageRequestID?
+
+    init() {
+        player.isMuted = true
+        view.playerLayer.player = player
+        view.playerLayer.videoGravity = .resizeAspect
+        view.isUserInteractionEnabled = false
+    }
+
+    /// Also from iCloud, where it starts to play before all of it has arrived.
+    func load(_ item: Item, allowDownload: Bool) {
+        clear()
+        id = item.id
+        state = .loading(nil)
+        let id = item.id
+        let options = PHVideoRequestOptions()
+        options.deliveryMode = .automatic
+        options.isNetworkAccessAllowed = allowDownload
+        options.progressHandler = { [weak self] value, _, _, _ in
+            DispatchQueue.main.async {
+                guard let self, self.id == id, case .loading = self.state else { return }
+                self.state = .loading(value)
+            }
+        }
+        request = PHImageManager.default().requestPlayerItem(
+            forVideo: item.asset, options: options
+        ) { [weak self] playerItem, info in
+            let isInCloud = info?[PHImageResultIsInCloudKey] as? Bool == true
+            DispatchQueue.main.async {
+                guard let self, self.id == id, case .loading = self.state else { return }
+                if let playerItem {
+                    self.player.replaceCurrentItem(with: playerItem)
+                    self.state = .ready
+                } else {
+                    self.state = isInCloud && !allowDownload ? .inCloud : .failed
+                }
+            }
+        }
+    }
+
+    func clear() {
+        if let request { PHImageManager.default().cancelImageRequest(request) }
+        request = nil
+        id = nil
+        player.pause()
+        if player.currentItem != nil { player.replaceCurrentItem(with: nil) }
+        view.removeFromSuperview()
+        state = .empty
+    }
+}
+
+/// Whether loading costs money, or whether someone asked to use little data.
+private final class Connection: @unchecked Sendable {
+    static let shared = Connection()
+    private let monitor = NWPathMonitor()
+    var isMetered: Bool { monitor.currentPath.isExpensive || isLow }
+    var isLow: Bool { monitor.currentPath.isConstrained }
+    private init() { monitor.start(queue: DispatchQueue(label: "connection", qos: .utility)) }
+}
+
 /// Plays the one video or Live Photo that is on screen, inside a view it is given.
 @MainActor
 final class MediaController: ObservableObject {
-    enum Phase: Equatable { case idle, loading(Double?), ready, failed }
+    /// `inCloud` waits for a tap, because Low Data Mode is on.
+    enum Phase: Equatable { case idle, loading(Double?), ready, inCloud, failed }
 
     enum PauseReason { case background, covered }
 
@@ -15,12 +94,14 @@ final class MediaController: ObservableObject {
     @Published private(set) var time = 0.0
     @Published private(set) var isPlaying = false
     @Published private(set) var isSoundOn = false
+    /// While a card moves, starting a video has to wait.
+    var isBusy: () -> Bool = { false }
 
-    private let player = AVPlayer()
-    private let videoView = PlayerView()
+    private var active = Stage()
+    private var waiting = Stage()
     private let liveView = PHLivePhotoView()
     private weak var host: UIView?
-    private var request: PHImageRequestID?
+    private var liveRequest: PHImageRequestID?
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
     private var readyObserver: NSKeyValueObservation?
@@ -37,17 +118,14 @@ final class MediaController: ObservableObject {
     }
 
     init() {
-        player.isMuted = true
-        videoView.playerLayer.player = player
-        videoView.playerLayer.videoGravity = .resizeAspect
-        videoView.isUserInteractionEnabled = false
         liveView.contentMode = .scaleAspectFit
         liveView.isMuted = true
+        _ = Connection.shared
     }
 
-    /// Waits until the last card is gone before touching players or loading. That keeps the picture on a
-    /// video that flies away, and fast swiping doesn't start dozens of clips.
-    func show(_ item: Item?, in host: UIView?) {
+    /// The short wait keeps players and requests out of the first moments of a movement, and means that
+    /// fast swiping doesn't start dozens of clips. A card that flies away keeps its last picture.
+    func show(_ item: Item?, in host: UIView?, next: Item? = nil) {
         reset()
         let current = token
         if let item, host != nil, item.info.kind != .photo {
@@ -55,31 +133,56 @@ final class MediaController: ObservableObject {
             self.host = host
         }
         Task {
-            try? await Task.sleep(nanoseconds: 350_000_000)
+            try? await Task.sleep(nanoseconds: 120_000_000)
+            while isBusy(), token == current { try? await Task.sleep(nanoseconds: 40_000_000) }
             guard token == current else { return }
-            detach()
-            guard let item = self.item else { return }
-            if item.info.kind == .video { loadVideo(item) } else { loadLive(item) }
+            detachLive()
+            if let item = self.item {
+                if item.info.kind == .video {
+                    // The picture that is leaving belongs to the other one from now on.
+                    if waiting.id != item.id || waiting.needsLoading {
+                        waiting.load(item, allowDownload: !Connection.shared.isLow)
+                    }
+                    swap(&active, &waiting)
+                    follow()
+                } else {
+                    loadLive(item)
+                }
+            }
+            // By now the last card is gone for good, so its player can be used again.
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            while isBusy(), token == current { try? await Task.sleep(nanoseconds: 40_000_000) }
+            guard token == current else { return }
+            if self.item?.info.kind != .video { active.clear() }
+            if let next, next.info.kind == .video {
+                if waiting.id != next.id { waiting.load(next, allowDownload: !Connection.shared.isMetered) }
+            } else {
+                waiting.clear()
+            }
         }
     }
 
     func stop() {
         reset()
-        detach()
+        detachLive()
+        active.clear()
+        waiting.clear()
     }
 
     /// Forgets the item. Its last frame stays where it is.
     private func reset() {
         token = UUID()
-        if let request { PHImageManager.default().cancelImageRequest(request) }
-        request = nil
-        player.pause()
-        if let timeObserver { player.removeTimeObserver(timeObserver) }
+        if let liveRequest { PHImageManager.default().cancelImageRequest(liveRequest) }
+        liveRequest = nil
+        active.onChange = nil
+        active.player.pause()
+        if let timeObserver { active.player.removeTimeObserver(timeObserver) }
         timeObserver = nil
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         endObserver = nil
         readyObserver = nil
         pendingSeek = nil
+        isSeeking = false
         isScrubbing = false
         guard item != nil else { return }
         item = nil
@@ -89,9 +192,7 @@ final class MediaController: ObservableObject {
         phase = .idle
     }
 
-    private func detach() {
-        if player.currentItem != nil { player.replaceCurrentItem(with: nil) }
-        videoView.removeFromSuperview()
+    private func detachLive() {
         guard liveView.livePhoto != nil else { return }
         liveView.stopPlayback()
         liveView.livePhoto = nil
@@ -115,7 +216,7 @@ final class MediaController: ObservableObject {
         let scale = host.traitCollection.displayScale
         let pixels = CGSize(width: host.bounds.width * scale, height: host.bounds.height * scale)
         phase = .loading(nil)
-        request = PHImageManager.default().requestLivePhoto(
+        liveRequest = PHImageManager.default().requestLivePhoto(
             for: item.asset, targetSize: pixels, contentMode: .aspectFit, options: options
         ) { [weak self] live, info in
             let isDraft = info?[PHLivePhotoInfoIsDegradedKey] as? Bool ?? false
@@ -138,47 +239,49 @@ final class MediaController: ObservableObject {
 
     // MARK: Videos
 
+    /// After a failure, or to load something from iCloud after all.
     func tryAgain() {
-        guard phase == .failed, let item else { return }
-        if item.info.kind == .video { loadVideo(item) } else { loadLive(item) }
-    }
-
-    /// Also from iCloud, where it starts to play before all of it has arrived.
-    private func loadVideo(_ item: Item) {
-        let current = token
-        phase = .loading(nil)
-        let options = PHVideoRequestOptions()
-        options.deliveryMode = .automatic
-        options.isNetworkAccessAllowed = true
-        options.progressHandler = { [weak self] value, _, _, _ in
-            DispatchQueue.main.async {
-                guard let self, self.token == current, case .loading = self.phase else { return }
-                self.phase = .loading(value)
-            }
-        }
-        request = PHImageManager.default().requestPlayerItem(
-            forVideo: item.asset, options: options
-        ) { [weak self] playerItem, _ in
-            DispatchQueue.main.async {
-                guard let self, self.token == current else { return }
-                if let playerItem {
-                    self.start(playerItem)
-                } else {
-                    self.phase = .failed
-                }
-            }
+        guard phase == .failed || phase == .inCloud, let item else { return }
+        if item.info.kind == .video {
+            active.load(item, allowDownload: true)
+            follow()
+        } else {
+            loadLive(item)
         }
     }
 
-    private func start(_ playerItem: AVPlayerItem) {
+    /// Takes over what the active player is doing, from now on.
+    private func follow() {
         let current = token
-        player.replaceCurrentItem(with: playerItem)
+        active.onChange = { [weak self] in
+            // Not in the middle of its change.
+            DispatchQueue.main.async { if let self, self.token == current { self.update() } }
+        }
+        update()
+    }
+
+    private func update() {
+        switch active.state {
+        case .empty: break
+        case .loading(let value): phase = .loading(value)
+        case .inCloud: phase = .inCloud
+        case .failed: phase = .failed
+        case .ready: if phase != .ready { start() }
+        }
+    }
+
+    private func start() {
+        let current = token
+        let player = active.player
+        let view = active.view
+        guard let playerItem = player.currentItem else { return }
+        player.isMuted = !isSoundOn
         endObserver = NotificationCenter.default.addObserver(
             forName: .AVPlayerItemDidPlayToEndTime, object: playerItem, queue: .main
         ) { [weak self] _ in
             DispatchQueue.main.async {
                 guard let self, self.token == current else { return }
-                self.player.seek(to: .zero)
+                self.active.player.seek(to: .zero)
                 self.resumeOrPause()
             }
         }
@@ -186,22 +289,23 @@ final class MediaController: ObservableObject {
             forInterval: CMTime(value: 1, timescale: 10), queue: .main
         ) { [weak self] now in
             DispatchQueue.main.async {
-                guard let self, self.token == current, !self.isScrubbing else { return }
+                guard let self, self.token == current, !self.isScrubbing, !self.isBusy() else { return }
                 self.time = now.seconds
             }
         }
         // The still image stays visible until the first frame is there.
-        videoView.isHidden = true
-        attach(videoView)
-        readyObserver = videoView.playerLayer.observe(\.isReadyForDisplay, options: [.initial, .new]) { [weak self] layer, _ in
+        view.isHidden = true
+        attach(view)
+        readyObserver = view.playerLayer.observe(\.isReadyForDisplay, options: [.initial, .new]) { [weak self] layer, _ in
             guard layer.isReadyForDisplay else { return }
             DispatchQueue.main.async {
                 guard let self, self.token == current else { return }
-                self.videoView.isHidden = false
+                view.isHidden = false
             }
         }
         phase = .ready
-        isPlaying = true
+        // Someone who turned this off in Settings starts videos themselves.
+        isPlaying = UIAccessibility.isVideoAutoplayEnabled
         resumeOrPause()
     }
 
@@ -220,13 +324,13 @@ final class MediaController: ObservableObject {
         } else {
             Self.useQuietAudio()
         }
-        player.isMuted = !isSoundOn
+        active.player.isMuted = !isSoundOn
         liveView.isMuted = !isSoundOn
     }
 
     /// One seek at a time, always to the newest position. Otherwise they pile up and lag.
     func scrub(to seconds: Double, isEditing: Bool) {
-        if isEditing { player.pause() }
+        if isEditing { active.player.pause() }
         isScrubbing = isEditing
         time = seconds
         pendingSeek = seconds
@@ -238,13 +342,15 @@ final class MediaController: ObservableObject {
         guard !isSeeking, let target = pendingSeek else { return }
         pendingSeek = nil
         isSeeking = true
+        let current = token
         let slack = CMTime(seconds: 0.1, preferredTimescale: 600)
-        player.seek(
+        active.player.seek(
             to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: slack, toleranceAfter: slack
         ) { [weak self] _ in
             DispatchQueue.main.async {
-                self?.isSeeking = false
-                self?.seekNext()
+                guard let self, self.token == current else { return }
+                self.isSeeking = false
+                self.seekNext()
             }
         }
     }
@@ -257,7 +363,7 @@ final class MediaController: ObservableObject {
 
     private func resumeOrPause() {
         guard phase == .ready, item?.info.kind == .video else { return }
-        if isPlaying, pauses.isEmpty, !isScrubbing { player.play() } else { player.pause() }
+        if isPlaying, pauses.isEmpty, !isScrubbing { active.player.play() } else { active.player.pause() }
     }
 }
 
@@ -273,11 +379,13 @@ struct MediaBar: View {
     var body: some View {
         if let item = media.item {
             HStack(spacing: 10) {
-                if item.info.kind == .video { video(item) } else { live }
+                if item.info.kind == .video { video(item) } else if media.phase == .failed { retry } else { live }
             }
             .font(.subheadline.monospacedDigit())
             .foregroundColor(.white)
             .frame(maxWidth: .infinity, minHeight: 44)
+            // One line with a slider in it has no room for very large text.
+            .dynamicTypeSize(...DynamicTypeSize.xxLarge)
         }
     }
 
@@ -299,15 +407,22 @@ struct MediaBar: View {
             Text(durationText(item.info.duration)).foregroundColor(.subdued)
             icon(media.isSoundOn ? "speaker.wave.2.fill" : "speaker.slash.fill",
                  label: media.isSoundOn ? "Mute" : "Turn sound on") { media.toggleSound() }
-        case .failed:
+        case .failed: retry
+        case .inCloud:
             Button { media.tryAgain() } label: {
-                Label("Couldn't load. Try again", systemImage: "arrow.clockwise").frame(minHeight: 44)
+                Label("Load from iCloud", systemImage: "icloud.and.arrow.down").frame(minHeight: 44)
             }
         case .loading(let progress?):
             ProgressLine(done: progress).frame(width: 120)
             Text("Loading from iCloud").foregroundColor(.subdued)
         case .idle, .loading:
             Label(durationText(item.info.duration), systemImage: "video").foregroundColor(.subdued)
+        }
+    }
+
+    private var retry: some View {
+        Button { media.tryAgain() } label: {
+            Label("Couldn't load. Try again", systemImage: "arrow.clockwise").frame(minHeight: 44)
         }
     }
 
@@ -333,7 +448,7 @@ struct MediaBar: View {
 
     private func icon(_ name: String, label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: name).frame(width: 36, height: 44).contentShape(Rectangle())
+            Image(systemName: name).frame(width: 44, height: 44).contentShape(Rectangle())
         }
         .accessibilityLabel(label)
     }
