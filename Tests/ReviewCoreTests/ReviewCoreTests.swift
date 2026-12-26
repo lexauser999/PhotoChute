@@ -283,6 +283,15 @@ final class DeckTests: XCTestCase {
 }
 
 final class SwipeRuleTests: XCTestCase {
+    /// If iOS reports most of a swipe at once, it still has to count.
+    func testLateFirstReport() {
+        let small = CGPoint(x: -8, y: 3)
+        XCTAssertEqual(SwipeRule.start(of: small), small)
+        let late = CGPoint(x: -160, y: 0)
+        let start = SwipeRule.start(of: late)
+        XCTAssertEqual(SwipeRule.decision(at: CGPoint(x: late.x - start.x, y: late.y - start.y)), .keep)
+    }
+
     private func rule(_ x: CGFloat, _ y: CGFloat, speed: (CGFloat, CGFloat) = (0, 0)) -> Decision? {
         SwipeRule.decision(offset: CGPoint(x: x, y: y), velocity: CGPoint(x: speed.0, y: speed.1))
     }

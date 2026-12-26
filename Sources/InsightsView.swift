@@ -293,7 +293,7 @@ struct InsightsView: View {
             HStack(spacing: 12) {
                 icon()
                 // Rather a little smaller than broken inside a word.
-                Text(title).multilineTextAlignment(.leading).minimumScaleFactor(0.7).layoutPriority(1)
+                Text(title).multilineTextAlignment(.leading).lineLimit(2).minimumScaleFactor(0.6)
                 Spacer(minLength: 4)
                 VStack(alignment: .trailing, spacing: 1) {
                     Text((total?.count ?? 0).formatted())
@@ -301,12 +301,13 @@ struct InsightsView: View {
                         Text(sizeText(bytes)).font(.footnote).foregroundColor(.subdued)
                     }
                 }
-                .monospacedDigit()
+                .monospacedDigit().lineLimit(1).fixedSize()
                 Image(systemName: "chevron.right").font(.footnote.bold()).foregroundColor(.subdued)
             }
             .foregroundColor(.white)
             .frame(minHeight: 48)
             .contentShape(Rectangle())
+            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
         }
         .accessibilityIdentifier("insight-\(title)")
     }

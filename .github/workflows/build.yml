@@ -94,7 +94,8 @@ jobs:
           path: tests.tgz
           retention-days: 3
 
-  # Each group has its own simulator. A new UI test must be added to one of them.
+  # Each group has its own simulator. GitHub runs five at once, so more groups would only wait. A new
+  # UI test must be added to one of them.
   test:
     name: test ${{ matrix.group }}
     needs: prepare
@@ -105,11 +106,9 @@ jobs:
       matrix:
         include:
           - group: deck
-            tests: test1Swiping
+            tests: test1Swiping test3LibraryAndViewer
           - group: months
             tests: test2MonthAndJumping
-          - group: library
-            tests: test3LibraryAndViewer
           - group: insights
             tests: test6Insights test7MakingAVideoSmaller
           - group: media

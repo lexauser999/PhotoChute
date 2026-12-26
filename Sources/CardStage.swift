@@ -524,7 +524,10 @@ final class CardStageView: UIView, UIGestureRecognizerDelegate {
         switch pan.state {
         case .began: begin(translation, velocity: pan.velocity(in: self))
         case .changed: track(translation - startTranslation)
-        case .ended: release(velocity: pan.velocity(in: self))
+        case .ended:
+            // The last stretch may only be reported now, above all in a short flick.
+            track(translation - startTranslation)
+            release(velocity: pan.velocity(in: self))
         case .cancelled, .failed: if mode != nil { settle(velocity: .zero) }
         default: break
         }
@@ -538,7 +541,7 @@ final class CardStageView: UIView, UIGestureRecognizerDelegate {
         Haptics.prepare()
         keepFast()
         // Measured from here, so the card doesn't jump by the distance needed to recognise the drag.
-        startTranslation = translation
+        startTranslation = SwipeRule.start(of: translation)
         let direction = translation == .zero ? velocity : translation
         let isHome = abs(top.center.x - home.x) < 1 && abs(top.center.y - home.y) < 1
         if isHome, SwipeRule.startsGoingBack(direction), let previous, let card = cards[previous.id] {
@@ -555,6 +558,7 @@ final class CardStageView: UIView, UIGestureRecognizerDelegate {
             startScale = min(1, hypot(top.transform.a, top.transform.c))
             base = top.center - home
         }
+        track(translation - startTranslation)
     }
 
     private func track(_ delta: CGPoint) {

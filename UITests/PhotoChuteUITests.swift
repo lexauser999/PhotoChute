@@ -501,7 +501,7 @@ final class PhotoChuteUITests: XCTestCase {
         app.buttons["select"].tap()
         app.buttons["selectAll"].tap()
         app.buttons["selectionMore"].tap()
-        let smaller = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Make Smaller'")).firstMatch
+        let smaller = app.buttons.matching(NSPredicate(format: "label ENDSWITH 'Videos Smaller'")).firstMatch
         XCTAssertTrue(smaller.waitForExistence(timeout: 10), app.debugDescription)
         smaller.tap()
         XCTAssertTrue(app.buttons["shrink-balanced"].waitForExistence(timeout: 30), app.debugDescription)
