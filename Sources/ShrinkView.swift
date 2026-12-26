@@ -21,6 +21,7 @@ struct ShrinkView: View {
 
     let items: [Item]
     let model: GalleryModel
+    var onStart: () -> Void = {}
     @State private var phase = Phase.loading(nil)
     @State private var bytes: Int64?
     @Environment(\.dismiss) private var dismiss
@@ -133,11 +134,12 @@ struct ShrinkView: View {
     }
 
     private func lookAtMany() async {
-        let usable = items.filter { Self.canShrink($0) && !model.shrinks.isBusy($0.id) }
+        // What is in the trash may have a smaller copy already, and leaves anyway.
+        let usable = items.filter { Self.canShrink($0) && !model.shrinks.isBusy($0.id) && !model.isQueued($0.id) }
         let sizes = await SizeIndex.shared.sizes(of: usable.map(\.asset))
         guard !Task.isCancelled else { return }
         bytes = sizes.values.reduce(0, +)
-        let choices = ShrinkPlan.Level.allCases.compactMap { level -> Choice? in
+        let found = ShrinkPlan.Level.allCases.compactMap { level -> Choice? in
             // Each video goes only as far as asked. Those that wouldn't get smaller are left alone.
             let plans = usable.compactMap { item -> (Item, Int64, Int64)? in
                 guard let size = sizes[item.id],
@@ -151,6 +153,10 @@ struct ShrinkView: View {
                 before: plans.reduce(0) { $0 + $1.1 }, after: plans.reduce(0) { $0 + $1.2 },
                 items: plans.map(\.0), work: .video(level))
         }
+        // For videos that are small already, a stronger level can come to the same thing.
+        let choices = found.enumerated().filter { index, choice in
+            index == 0 || choice.after != found[index - 1].after || choice.items.count != found[index - 1].items.count
+        }.map(\.element)
         var notes = Self.usualNotes(model, count: 2)
         notes.append("The sizes are estimates. Videos that are compact already, slow motion and cinematic ones are left as they are.")
         // The copies need their space before the originals are gone.
@@ -227,6 +233,7 @@ struct ShrinkView: View {
         return Button {
             Haptics.tick()
             model.shrinks.add(choice.items, choice.work)
+            onStart()
             dismiss()
         } label: {
             HStack {

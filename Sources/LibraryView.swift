@@ -120,7 +120,7 @@ struct ScopeGrid: View {
         .sheet(item: $sheet) { sheet in
             switch sheet {
             case .albums(let items): AlbumPicker(items: items, model: model) { toast = Toast($0) }
-            case .shrink(let items): ShrinkView(items: items, model: model)
+            case .shrink(let items): ShrinkView(items: items, model: model) { if isSelecting { endOrStart() } }
             }
         }
     }

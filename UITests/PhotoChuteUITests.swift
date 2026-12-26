@@ -509,12 +509,14 @@ final class PhotoChuteUITests: XCTestCase {
         XCTAssertTrue(smaller.waitForExistence(timeout: 10), app.debugDescription)
         smaller.tap()
         XCTAssertTrue(app.buttons["shrink-balanced"].waitForExistence(timeout: 30), app.debugDescription)
+        XCTAssertFalse(app.buttons["shrink-strong"].exists, "It would be the same as balanced")
         snapshot("16-several")
         app.buttons["shrink-balanced"].tap()
         XCTAssertTrue(shrinks.waitForExistence(timeout: 10), app.debugDescription)
         let finished = expectation(for: NSPredicate(format: "value == 'Finished'"), evaluatedWith: shrinks)
         wait(for: [finished], timeout: 120)
         XCTAssertGreaterThanOrEqual(number(in: chuteButton.label), 1)
+        XCTAssertEqual(app.buttons["select"].label, "Select", "Selecting ends once the work starts")
         snapshot("16-several-done")
     }
 
