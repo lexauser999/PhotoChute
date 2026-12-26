@@ -236,6 +236,8 @@ struct SimilarView: View {
 
     var body: some View {
         let groups = self.groups
+        // Has to be read here. Read only inside the cover, it would still be the old one when that opens.
+        let current = self.current
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 14) {
                 if let progress = finder.progress {

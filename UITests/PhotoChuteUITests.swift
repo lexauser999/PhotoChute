@@ -101,7 +101,7 @@ final class PhotoChuteUITests: XCTestCase {
 
     func test2MonthAndJumping() {
         // Newest first starts with the last day. Doing all of it finishes the month in that direction too.
-        monthRow.press(forDuration: 1.2)
+        holdMonth()
         XCTAssertTrue(app.buttons["Newest First"].waitForExistence(timeout: 10), app.debugDescription)
         app.buttons["Newest First"].tap()
         XCTAssertTrue(photo.waitForExistence(timeout: 10), app.debugDescription)
@@ -211,7 +211,7 @@ final class PhotoChuteUITests: XCTestCase {
 
     func test3LibraryAndViewer() {
         // Holding a month offers its grid.
-        monthRow.press(forDuration: 1.2)
+        holdMonth()
         XCTAssertTrue(app.buttons["Browse as Grid"].waitForExistence(timeout: 10), app.debugDescription)
         snapshot("5-month-menu")
         app.buttons["Browse as Grid"].tap()
@@ -277,11 +277,11 @@ final class PhotoChuteUITests: XCTestCase {
         // Opened on purpose, it is still there, and its red mark takes it out again.
         app.cells.matching(identifier: "gridItem").element(boundBy: 1).tap()
         expect(2, chute: 1)
-        let facts = app.descendants(matching: .any)["date"].firstMatch
-        XCTAssertTrue(facts.label.contains("In trash"), facts.label)
+        XCTAssertEqual(app.buttons["inTrash"].label, "In trash")
         snapshot("7-in-trash")
-        facts.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 1)).withOffset(CGVector(dx: 35, dy: -11)).tap()
+        app.buttons["inTrash"].tap()
         expect(2, chute: 0)
+        XCTAssertFalse(app.buttons["inTrash"].exists)
         app.buttons["undo"].tap()
         expect(2, chute: 1)
         app.buttons["closeDeck"].tap()
@@ -517,7 +517,7 @@ final class PhotoChuteUITests: XCTestCase {
             clips.element(boundBy: index).tap()
             XCTAssertTrue(photo.waitForExistence(timeout: 10))
             sleep(1)
-            if !app.descendants(matching: .any)["date"].firstMatch.label.contains("In trash") {
+            if !app.buttons["inTrash"].exists {
                 XCTAssertEqual(details(), before)
                 snapshot("16-smaller")
                 return
@@ -740,6 +740,13 @@ final class PhotoChuteUITests: XCTestCase {
         sleep(1)
         XCTAssertFalse(found.contains { $0.hasPrefix("No ") }, "\(found)")
         return found
+    }
+
+    /// A slow machine that is still busy with starting the app takes a short hold for a tap.
+    private func holdMonth() {
+        let row = monthRow
+        sleep(3)
+        row.press(forDuration: 2.5)
     }
 
     /// The newest month of the test photos.

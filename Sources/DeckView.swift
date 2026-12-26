@@ -222,6 +222,8 @@ struct DeckView: View {
             VStack(alignment: .leading, spacing: 5) {
                 Text(item.moment).font(.headline).lineLimit(1).minimumScaleFactor(0.6)
                     .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                    .accessibilityIdentifier("date")
+                // Read out one by one, because some of them can be tapped.
                 ZStack(alignment: .leading) {
                     // Holds the height while the size is still being read.
                     Pill(text: " ").hidden()
@@ -231,8 +233,6 @@ struct DeckView: View {
                 }
                 .dynamicTypeSize(...DynamicTypeSize.xLarge)
             }
-            .accessibilityElement(children: .combine)
-            .accessibilityIdentifier("date")
             Spacer()
             // No gaps between these, since each one is wide enough to hit.
             HStack(spacing: 0) {

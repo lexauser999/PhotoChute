@@ -394,15 +394,15 @@ struct FactPills: View {
         HStack(spacing: 6) {
             let isQueued = model.isQueued(item.id)
             if isQueued {
-                button(onTrash) { Pill(text: "In trash", isQueued: true, icon: onTrash == nil ? nil : "arrow.uturn.backward") }
+                button(onTrash, id: "inTrash", hint: "Takes it out of the trash") { Pill(text: "In trash", isQueued: true, icon: onTrash == nil ? nil : "arrow.uturn.backward") }
             }
             let canShrink = onShrink != nil && item.info.kind != .photo && !isQueued
-            button(canShrink ? onShrink : nil) {
+            button(canShrink ? onShrink : nil, id: "sizePill", hint: "Shows how much smaller it could be") {
                 FileSizeText(item: item, isPill: true, icon: canShrink
                     ? item.info.kind == .video ? "arrow.down.right.and.arrow.up.left" : "livephoto.slash" : nil)
             }
             if item.info.isBurst {
-                button(onBurst) {
+                button(onBurst, id: "burstPill", hint: "Shows its frames") {
                     Pill(text: frames.flatMap { $0.id == item.id ? "Burst · \($0.count.formatted())" : nil } ?? "Burst",
                          icon: onBurst == nil ? nil : "chevron.right")
                 }
@@ -420,10 +420,14 @@ struct FactPills: View {
     }
 
     /// Easier to hit than it looks.
-    @ViewBuilder private func button<Label: View>(_ action: (() -> Void)?, @ViewBuilder label: () -> Label) -> some View {
+    @ViewBuilder private func button<Label: View>(
+        _ action: (() -> Void)?, id: String, hint: String, @ViewBuilder label: () -> Label
+    ) -> some View {
         if let action {
             Button(action: action) { label().padding(.vertical, 10).contentShape(Rectangle()) }
                 .buttonStyle(.plain).padding(.vertical, -10)
+                .accessibilityHint(hint)
+                .accessibilityIdentifier(id)
         } else {
             label()
         }
