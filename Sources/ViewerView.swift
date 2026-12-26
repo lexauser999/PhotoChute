@@ -70,7 +70,7 @@ struct ViewerView: View {
         .preferredColorScheme(.dark)
         .appFont()
         .statusBarHidden(!state.showsControls)
-        .onChange(of: scenePhase) { state.media.pause($0 != .active, for: .background) }
+        .onChange(of: scenePhase) { _, phase in state.media.pause(phase != .active, for: .background) }
         .onDisappear {
             AppDelegate.allowLandscape(false)
             state.media.stop()
@@ -378,11 +378,6 @@ struct InfoView: View {
     @State private var bytes: Int64?
     @Environment(\.dismiss) private var dismiss
 
-    private struct Place: Identifiable {
-        let id = 0
-        let coordinate: CLLocationCoordinate2D
-    }
-
     var body: some View {
         NavigationStack {
             List {
@@ -397,11 +392,9 @@ struct InfoView: View {
                 .listRowBackground(Color.surface)
                 if let coordinate = item.asset.location?.coordinate {
                     Section("Place") {
-                        Map(
-                            coordinateRegion: .constant(MKCoordinateRegion(
-                                center: coordinate, latitudinalMeters: 2000, longitudinalMeters: 2000)),
-                            annotationItems: [Place(coordinate: coordinate)]
-                        ) { MapMarker(coordinate: $0.coordinate, tint: .red) }
+                        Map(initialPosition: .region(MKCoordinateRegion(
+                            center: coordinate, latitudinalMeters: 2000, longitudinalMeters: 2000))
+                        ) { Marker("", coordinate: coordinate) }
                             .frame(height: 200)
                             .listRowInsets(EdgeInsets())
                     }

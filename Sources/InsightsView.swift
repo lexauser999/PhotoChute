@@ -210,7 +210,8 @@ struct InsightsView: View {
                 GeometryReader { space in
                     // The whole height counts, because a bar can be a few points tall.
                     Rectangle().fill(.clear).contentShape(Rectangle()).onTapGesture { point in
-                        let x = point.x - space[chart.plotAreaFrame].origin.x
+                        guard let plot = chart.plotFrame else { return }
+                        let x = point.x - space[plot].origin.x
                         if let name = chart.value(atX: x, as: String.self), let year = Int(name),
                            stats.years.contains(where: { $0.year == year && $0.total.count > 0 }) {
                             path.append(.year(year))

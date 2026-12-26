@@ -113,10 +113,12 @@ final class VideoShrinkerTests: XCTestCase {
         let turns = (try await old.load(.preferredTransform), try await new.load(.preferredTransform))
         XCTAssertEqual(turns.0.b, turns.1.b)
         XCTAssertNotEqual(turns.1.b, 0, "The test clip is turned")
-        // Turned upright, the smaller picture has to start at zero again.
-        let seen = CGRect(x: 0, y: 0, width: plan.width, height: plan.height).applying(turns.1)
-        XCTAssertEqual(seen.minX, 0, accuracy: 1)
-        XCTAssertEqual(seen.minY, 0, accuracy: 1)
+        // Turning moves the picture as well. That has to shrink along with it.
+        let full = try await old.load(.naturalSize)
+        let was = CGRect(origin: .zero, size: full).applying(turns.0)
+        let isNow = CGRect(x: 0, y: 0, width: plan.width, height: plan.height).applying(turns.1)
+        XCTAssertEqual(isNow.minX / isNow.width, was.minX / was.width, accuracy: 0.01)
+        XCTAssertEqual(isNow.minY / isNow.height, was.minY / was.height, accuracy: 0.01)
         let stored = try await new.load(.naturalSize)
         XCTAssertEqual(stored, CGSize(width: plan.width, height: plan.height))
         let format = try await new.load(.formatDescriptions).first

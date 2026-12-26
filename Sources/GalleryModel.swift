@@ -563,7 +563,7 @@ final class GalleryModel: NSObject, ObservableObject {
             loadAlbums()
             return
         }
-        result = details.fetchResultAfterChanges
+        self.result = details.fetchResultAfterChanges
         // What was deleted in the Photos app leaves the trash too, so it doesn't come back with a recovered photo.
         // With limited access, leaving the list only means that it isn't shared with the app any more.
         let removed = isLimited ? [] : details.removedObjects.map(\.localIdentifier).filter { !submitted.contains($0) }
@@ -590,7 +590,7 @@ final class GalleryModel: NSObject, ObservableObject {
                 if Date().timeIntervalSince(lastSwipe) > 0.5 { break }
             }
             reloadTask = nil
-            if let result { await load(result) }
+            if let result = self.result { await load(result) }
         }
     }
 
