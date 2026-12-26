@@ -254,7 +254,8 @@ final class GridController: UICollectionViewController, UICollectionViewDataSour
         collectionView.bringSubviewToFront(scrubber)
         hideTask?.cancel()
         hideTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            // Long enough to reach over with the thumb.
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
             guard !Task.isCancelled, let self, !self.scrubber.isActive else { return }
             UIView.animate(withDuration: 0.3) { self.scrubber.alpha = 0 }
         }

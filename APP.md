@@ -105,6 +105,7 @@ From top to bottom: close button, title with position, trash button; date line w
 | Distance to keep / to queue | 90 / 95 points |
 | Flick | The speed on release counts as extra distance (0.15 seconds' worth) |
 | Too short to count | Under 20 points, however fast |
+| A busy moment | If the phone stutters and iOS reports a whole swipe at once, it still counts |
 | Diagonals | One direction must be 1.15 times the other. In between, nothing is chosen and the card springs back |
 | Change of mind | Moving back towards the middle faster than 100 points per second cancels it. A finger drifting as it lifts doesn't |
 | Go back | 30% of the screen width, or a flick |
@@ -277,7 +278,7 @@ The app sends nothing to any server of its own. iOS itself may fetch originals f
 
 **Testing**
 
-- Automatic tests run on every change to the code: @@LOGIC@@ checks of the logic (including a damaged save file, 50,000 made-up items, and videos whose details must survive), and @@UI@@ walks through the real app: swiping, looking back, undo, continuing, jumping, turning, zooming, making a video smaller, similar photos, albums, Live Photos, sharing, insights, large text and real deletion.
+- Automatic tests run on every change to the code: 43 checks of the logic (including a damaged save file, 50,000 made-up items, and videos whose details must survive), and 12 walks through the real app: swiping, looking back, undo, continuing, jumping, turning, zooming, making a video smaller, similar photos, albums, Live Photos, sharing, insights, large text and real deletion.
 - They use an iPhone simulator on iOS 26 with 20 items.
 - **Not tested automatically:** iOS 18 and 27, very large libraries, iCloud-only items, battery use, heat, bursts, how good the choice of the best photo is on real pictures, and how a swipe feels in the hand.
 

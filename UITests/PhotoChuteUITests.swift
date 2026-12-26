@@ -250,9 +250,13 @@ final class PhotoChuteUITests: XCTestCase {
         XCTAssertTrue(handle.exists, "The scroll handle shows while scrolling")
         snapshot("8-all", after: 0)
         // The handle hides soon after scrolling, which a slow simulator can miss.
-        for _ in 0..<4 where app.cells["gridItem"].firstMatch.label != top {
-            app.swipeUp()
-            handle.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.5))
+        let corner = app.coordinate(withNormalizedOffset: .zero)
+        for _ in 0..<6 where app.cells["gridItem"].firstMatch.label != top {
+            app.swipeUp(velocity: .slow)
+            guard handle.exists else { continue }
+            // Its place is read once, because asking again after it has gone is an error.
+            let place = handle.frame
+            corner.withOffset(CGVector(dx: place.minX + place.width * 0.8, dy: place.midY))
                 .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.02)))
         }
         snapshot("8-all-top")
