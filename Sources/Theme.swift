@@ -376,7 +376,7 @@ struct FactPills: View {
     var body: some View {
         HStack(spacing: 6) {
             if model.isQueued(item.id) { Pill(text: "In trash", isQueued: true) }
-            if let onShrink, item.info.kind == .video {
+            if let onShrink, item.info.kind == .video, !model.isQueued(item.id) {
                 FileSizeText(item: item, isPill: true, icon: "arrow.down.right.and.arrow.up.left")
                     .padding(.vertical, 10).contentShape(Rectangle())
                     .onTapGesture(perform: onShrink)

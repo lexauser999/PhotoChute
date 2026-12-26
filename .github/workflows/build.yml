@@ -64,10 +64,40 @@ jobs:
       - uses: actions/checkout@v7
       - run: swift test
 
+  # The app and its UI tests for the simulator, built once for all test groups.
   # Runs alongside the build, so the IPA doesn't wait for the simulator.
+  prepare:
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build for testing
+        run: |
+          # A matching photo and video, given together, become one Live Photo.
+          swift UITests/MakeLivePhoto.swift build/live &
+          brew install xcodegen
+          xcodegen generate
+          wait
+          xcodebuild build-for-testing \
+            -project PhotoChute.xcodeproj \
+            -scheme PhotoChute \
+            -destination "generic/platform=iOS Simulator" \
+            -derivedDataPath build/sim \
+            ONLY_ACTIVE_ARCH=YES ARCHS=arm64
+          test -f build/live/IMG_0100.JPG
+          tar czf tests.tgz build/live build/sim/Build/Products
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: simulator-build
+          path: tests.tgz
+          retention-days: 3
+
   # Each group has its own simulator. A new UI test must be added to one of them.
   test:
     name: test ${{ matrix.group }}
+    needs: prepare
     runs-on: macos-26
     timeout-minutes: 30
     strategy:
@@ -85,7 +115,7 @@ jobs:
           - group: media
             tests: test4AlbumsAndMedia test5LivePhoto test9EmptyingTheChute
           - group: new
-            tests: test8SimilarPhotos test8Albums test8LargeText
+            tests: test8SimilarPhotos test8Albums test8LargeText test8SeveralVideos
     steps:
       - uses: actions/checkout@v7
 
@@ -96,25 +126,21 @@ jobs:
           echo "UDID=$UDID" >> "$GITHUB_ENV"
           xcrun simctl boot "$UDID"
 
-      - name: Generate Xcode project
-        run: |
-          brew install xcodegen
-          xcodegen generate
+      - uses: actions/download-artifact@v8
+        with:
+          name: simulator-build
 
       - name: UI test
         run: |
+          tar xzf tests.tgz
           xcrun simctl bootstatus "$UDID"
           xcrun simctl addmedia "$UDID" UITests/Media/photo-* UITests/Media/video-*
-          # A matching photo and video, given together, become one Live Photo.
-          swift UITests/MakeLivePhoto.swift build/live
           xcrun simctl addmedia "$UDID" build/live/IMG_0100.JPG build/live/IMG_0100.MOV
           ONLY=()
           for t in ${{ matrix.tests }}; do ONLY+=("-only-testing:PhotoChuteUITests/PhotoChuteUITests/$t"); done
-          xcodebuild test "${ONLY[@]}" \
-            -project PhotoChute.xcodeproj \
-            -scheme PhotoChute \
+          xcodebuild test-without-building "${ONLY[@]}" \
+            -xctestrun build/sim/Build/Products/*.xctestrun \
             -destination "id=$UDID" \
-            -derivedDataPath build/sim \
             -resultBundlePath build/ui.xcresult
 
       - name: Export screenshots

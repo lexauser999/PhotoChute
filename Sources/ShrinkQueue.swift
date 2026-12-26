@@ -84,6 +84,7 @@ final class ShrinkQueue: ObservableObject {
     }
 
     private static let savedKey = "shrinkJobs"
+    private static let startsKey = "shrinkStarts"
     private var saved: [Saved] = []
 
     private func remember() {
@@ -95,12 +96,17 @@ final class ShrinkQueue: ObservableObject {
 
     /// Carries on with what was left when the app was closed. Call once the library is there.
     func restore() {
-        guard let model, jobs.isEmpty, let data = UserDefaults.standard.data(forKey: Self.savedKey),
-              let open = try? JSONDecoder().decode([Saved].self, from: data) else { return }
+        let defaults = UserDefaults.standard
+        guard let model, jobs.isEmpty, let data = defaults.data(forKey: Self.savedKey),
+              var open = try? JSONDecoder().decode([Saved].self, from: data), !open.isEmpty else { return }
+        // If the first one never gets through, it may be what ends the app. It must not do that forever.
+        let starts = defaults.integer(forKey: Self.startsKey) + 1
+        if starts > 3 { open.removeFirst() }
+        defaults.set(starts > 3 ? 0 : starts, forKey: Self.startsKey)
         for entry in open where !model.hasSmallerCopy(entry.item) {
             if let item = model.item(entry.item) { add([item], entry.work) }
         }
-        if jobs.isEmpty { UserDefaults.standard.removeObject(forKey: Self.savedKey) }
+        if jobs.isEmpty { defaults.removeObject(forKey: Self.savedKey) }
     }
 
     var isRunning: Bool { jobs.contains { !$0.isOver } }
@@ -147,6 +153,7 @@ final class ShrinkQueue: ObservableObject {
             set(result, for: job.id)
             current = nil
             UIApplication.shared.endBackgroundTask(background)
+            UserDefaults.standard.removeObject(forKey: Self.startsKey)
             if case .done(let before, let after, _, let isQueued) = result {
                 finished.send("\(sizeText(before)) is now \(sizeText(after))." + (isQueued ? " The original is in the trash." : ""))
             }

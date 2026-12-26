@@ -376,6 +376,11 @@ final class PhotoChuteUITests: XCTestCase {
             app.swipeUp()
             snapshot("13-insights-\(page)")
         }
+        // Holding the version tells how smoothly the cards have moved.
+        app.descendants(matching: .any)["version"].firstMatch.press(forDuration: 1)
+        XCTAssertTrue(app.alerts.firstMatch.waitForExistence(timeout: 10), app.debugDescription)
+        snapshot("13-smoothness")
+        app.alerts.buttons.firstMatch.tap()
         let bySize = app.buttons["allBySize"]
         for _ in 0..<6 where !(bySize.exists && bySize.isHittable) { app.swipeDown(velocity: .slow) }
         bySize.tap()
@@ -486,6 +491,27 @@ final class PhotoChuteUITests: XCTestCase {
         app.buttons["Not Similar"].tap()
         sleep(2)
         XCTAssertFalse(group.exists)
+    }
+
+    func test8SeveralVideos() {
+        app.tabBars.buttons["Albums"].tap()
+        XCTAssertTrue(app.buttons["category-videos"].waitForExistence(timeout: 10), app.debugDescription)
+        app.buttons["category-videos"].tap()
+        XCTAssertTrue(app.cells["gridItem"].firstMatch.waitForExistence(timeout: 10), app.debugDescription)
+        app.buttons["select"].tap()
+        app.buttons["selectAll"].tap()
+        app.buttons["selectionMore"].tap()
+        let smaller = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Make Smaller'")).firstMatch
+        XCTAssertTrue(smaller.waitForExistence(timeout: 10), app.debugDescription)
+        smaller.tap()
+        XCTAssertTrue(app.buttons["shrink-balanced"].waitForExistence(timeout: 30), app.debugDescription)
+        snapshot("16-several")
+        app.buttons["shrink-balanced"].tap()
+        XCTAssertTrue(shrinks.waitForExistence(timeout: 10), app.debugDescription)
+        let finished = expectation(for: NSPredicate(format: "value == 'Finished'"), evaluatedWith: shrinks)
+        wait(for: [finished], timeout: 120)
+        XCTAssertGreaterThanOrEqual(number(in: chuteButton.label), 1)
+        snapshot("16-several-done")
     }
 
     func test8Albums() {

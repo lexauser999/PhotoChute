@@ -63,7 +63,7 @@ struct DeckView: View {
                     onBack: { model.goBack() },
                     onUndo: undo,
                     onTap: open,
-                    onArm: { parts.arm.decision = $0 },
+                    onArm: { decision in DispatchQueue.main.async { parts.arm.decision = decision } },
                     // Called while views update, so publishing has to wait.
                     onTopChange: { _ in Task { @MainActor in play() } }
                 )
@@ -73,7 +73,7 @@ struct DeckView: View {
                     Spacer()
                     if toast != nil {
                         ToastView(toast: $toast)
-                    } else if !deck.hasMoved, current != nil, let resume = model.resumePoint {
+                    } else if !deck.hasMoved, !deck.startsAtChoice, current != nil, let resume = model.resumePoint {
                         Button { model.jump(to: resume.id) } label: {
                             Label("Continue at \(resume.number.formatted()) of \(deck.ids.count.formatted())", systemImage: "arrow.right")
                                 .font(.headline.monospacedDigit()).foregroundColor(.canvas)
