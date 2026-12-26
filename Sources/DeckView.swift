@@ -207,8 +207,8 @@ struct DeckView: View {
         let isFavourite = model.isFavourite(item)
         return HStack(spacing: 4) {
             VStack(alignment: .leading, spacing: 5) {
-                Text(item.moment).font(.headline).lineLimit(1).minimumScaleFactor(0.7)
-                    .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+                Text(item.moment).font(.headline).lineLimit(1).minimumScaleFactor(0.6)
+                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                 ZStack(alignment: .leading) {
                     // Holds the height while the size is still being read.
                     Pill(text: " ").hidden()

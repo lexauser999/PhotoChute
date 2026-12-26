@@ -75,7 +75,9 @@ struct InsightsView: View {
     private func split(_ name: String, _ parts: [(group: LibraryStats.Group, value: Double)]) -> some View {
         let total = max(1, parts.reduce(0) { $0 + $1.value })
         return HStack(spacing: 10) {
-            Text(name).font(.footnote).foregroundColor(.subdued).frame(width: 44, alignment: .leading)
+            Text(name).font(.footnote).foregroundColor(.subdued)
+                .lineLimit(1).fixedSize().frame(minWidth: 44, alignment: .leading)
+                .dynamicTypeSize(...DynamicTypeSize.accessibility1)
             GeometryReader { space in
                 HStack(spacing: 2) {
                     ForEach(parts, id: \.group) { part in
@@ -290,8 +292,9 @@ struct InsightsView: View {
         NavigationLink(value: scope) {
             HStack(spacing: 12) {
                 icon()
-                Text(title).multilineTextAlignment(.leading)
-                Spacer()
+                // Rather a little smaller than broken inside a word.
+                Text(title).multilineTextAlignment(.leading).minimumScaleFactor(0.7).layoutPriority(1)
+                Spacer(minLength: 4)
                 VStack(alignment: .trailing, spacing: 1) {
                     Text((total?.count ?? 0).formatted())
                     if let bytes = total?.bytes, bytes > 0 {

@@ -576,6 +576,8 @@ final class GalleryModel: NSObject, ObservableObject {
             && (details.insertedIndexes?.isEmpty ?? true) && (details.removedIndexes?.isEmpty ?? true)
         if onlyEdits, replace(details.changedObjects) {
             version += 1
+            // Putting a photo into an album also arrives here, as a change to the photo.
+            loadAlbums()
         } else {
             reloadSoon()
         }
