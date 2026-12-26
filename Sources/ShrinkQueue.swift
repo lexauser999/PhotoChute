@@ -94,19 +94,52 @@ final class ShrinkQueue: ObservableObject {
         UserDefaults.standard.set(try? JSONEncoder().encode(open), forKey: Self.savedKey)
     }
 
+    /// A copy that is being added to the library. If the app ends right then, nobody would know what it is.
+    struct Checkpoint: Codable {
+        let item: String
+        var copy = ""
+        let before: Int64
+        let after: Int64
+        let work: ShrinkJob.Work
+
+        private static let key = "shrinkCopy"
+
+        func store() { UserDefaults.standard.set(try? JSONEncoder().encode(self), forKey: Self.key) }
+        static func clear() { UserDefaults.standard.removeObject(forKey: key) }
+        static var left: Checkpoint? {
+            UserDefaults.standard.data(forKey: key).flatMap { try? JSONDecoder().decode(Checkpoint.self, from: $0) }
+        }
+    }
+
     /// Carries on with what was left when the app was closed. Call once the library is there.
-    func restore() {
+    func restore() async {
         let defaults = UserDefaults.standard
-        guard let model, jobs.isEmpty, let data = defaults.data(forKey: Self.savedKey),
+        if let left = Checkpoint.left {
+            // The copy was saved, but the app ended before it took note. Making it again would leave two.
+            if let model, let item = model.item(left.item), model.item(left.copy) != nil, !model.hasSmallerCopy(left.item) {
+                let isQueued = await model.addSmaller(left.item, before: left.before, after: left.after, copy: left.copy)
+                await VideoLibrary.copyNotes(from: left.item, to: left.copy)
+                jobs.append(ShrinkJob(item: item, work: left.work, phase: .done(
+                    before: left.before, after: left.after, copy: left.copy, isQueued: isQueued)))
+            }
+            Checkpoint.clear()
+        }
+        guard let model, !isRunning, let data = defaults.data(forKey: Self.savedKey),
               var open = try? JSONDecoder().decode([Saved].self, from: data), !open.isEmpty else { return }
         // If the first one never gets through, it may be what ends the app. It must not do that forever.
         let starts = defaults.integer(forKey: Self.startsKey) + 1
-        if starts > 3 { open.removeFirst() }
+        if starts > 3 {
+            let first = open.removeFirst()
+            if let item = model.item(first.item), !model.hasSmallerCopy(first.item) {
+                jobs.append(ShrinkJob(item: item, work: first.work, phase: .failed(
+                    "PhotoChute was closed several times while it worked on this, so it was left out. You can start it again.")))
+            }
+        }
         defaults.set(starts > 3 ? 0 : starts, forKey: Self.startsKey)
         for entry in open where !model.hasSmallerCopy(entry.item) {
             if let item = model.item(entry.item) { add([item], entry.work) }
         }
-        if jobs.isEmpty { defaults.removeObject(forKey: Self.savedKey) }
+        if !isRunning { defaults.removeObject(forKey: Self.savedKey) }
     }
 
     var isRunning: Bool { jobs.contains { !$0.isOver } }
@@ -245,9 +278,18 @@ final class ShrinkQueue: ObservableObject {
         try Task.checkCancellation()
         set(.saving, for: job.id)
         let isFavourite = model.map { model in model.item(asset.localIdentifier).map(model.isFavourite) ?? false } ?? false
+        let checkpoint = Checkpoint(item: asset.localIdentifier, before: before, after: after, work: job.work)
+        // After an error there is no copy, so there is nothing to remember.
+        defer { Checkpoint.clear() }
         let copy = try await VideoLibrary.save(
-            file, as: job.work == .still ? .photo : .video, named: name, like: asset, isFavourite: isFavourite)
-        let isQueued = model?.addSmaller(asset.localIdentifier, before: before, after: after, copy: copy) ?? false
+            file, as: job.work == .still ? .photo : .video, named: name, like: asset, isFavourite: isFavourite
+        ) { id in
+            var checkpoint = checkpoint
+            checkpoint.copy = id
+            checkpoint.store()
+        }
+        let isQueued = await model?.addSmaller(asset.localIdentifier, before: before, after: after, copy: copy) ?? false
+        if let copy { await VideoLibrary.copyNotes(from: asset.localIdentifier, to: copy) }
         return .done(before: before, after: after, copy: copy, isQueued: isQueued)
     }
 }
@@ -256,14 +298,15 @@ final class ShrinkQueue: ObservableObject {
 enum VideoLibrary {
     /// Edits are included. The file is only read, never changed. Nil if it is only in iCloud and may not be loaded.
     static func movie(
-        of asset: PHAsset, allowDownload: Bool, progress: @escaping @Sendable (Double) -> Void = { _ in }
+        of asset: PHAsset, allowDownload: Bool, isOriginal: Bool = false,
+        progress: @escaping @Sendable (Double) -> Void = { _ in }
     ) async -> AVURLAsset? {
         let answer = Answer()
         return await withTaskCancellationHandler {
             await withCheckedContinuation { (done: CheckedContinuation<AVURLAsset?, Never>) in
                 guard answer.begin(done) else { return }
                 let options = PHVideoRequestOptions()
-                options.version = .current
+                options.version = isOriginal ? .original : .current
                 options.deliveryMode = .highQualityFormat
                 options.isNetworkAccessAllowed = allowDownload
                 options.progressHandler = { value, _, _, _ in progress(value) }
@@ -273,6 +316,28 @@ enum VideoLibrary {
             }
         } onCancel: { answer.cancel() }
     }
+
+    /// As it was recorded, so slow motion tells its real number. From iCloud, only as much as needed is read.
+    static func frameRate(of asset: PHAsset, allowDownload: Bool) async -> Double? {
+        var found: AVAsset? = await movie(of: asset, allowDownload: false, isOriginal: true)
+        if found == nil, allowDownload {
+            let options = PHVideoRequestOptions()
+            options.version = .original
+            options.deliveryMode = .automatic
+            options.isNetworkAccessAllowed = true
+            let streamed: Streamed = await withCheckedContinuation { done in
+                PHImageManager.default().requestPlayerItem(forVideo: asset, options: options) { item, _ in
+                    done.resume(returning: Streamed(asset: item?.asset))
+                }
+            }
+            found = streamed.asset
+        }
+        guard let picture = try? await found?.loadTracks(withMediaType: .video).first,
+              let rate = try? await picture.load(.nominalFrameRate) else { return nil }
+        return Double(rate)
+    }
+
+    private struct Streamed: @unchecked Sendable { let asset: AVAsset? }
 
     /// Answers exactly once, also if iOS stays silent after a request was cancelled.
     private final class Answer: @unchecked Sendable {
@@ -415,9 +480,10 @@ enum VideoLibrary {
     }
 
     /// iOS can't replace an item in place, so this adds a new one with the same details, in the same albums.
-    /// Returns its identifier.
+    /// Returns its identifier, which `willSave` is told before anything is saved.
     static func save(
-        _ file: URL, as type: PHAssetResourceType, named name: String, like asset: PHAsset, isFavourite: Bool
+        _ file: URL, as type: PHAssetResourceType, named name: String, like asset: PHAsset, isFavourite: Bool,
+        willSave: @escaping @Sendable (String) -> Void
     ) async throws -> String? {
         let albums = PHAssetCollection.fetchAssetCollectionsContaining(asset, with: .album, options: nil)
         let created = Created()
@@ -432,6 +498,7 @@ enum VideoLibrary {
             request.isFavorite = isFavourite
             guard let new = request.placeholderForCreatedAsset else { return }
             created.id = new.localIdentifier
+            willSave(new.localIdentifier)
             albums.enumerateObjects { album, _, _ in
                 if album.assetCollectionSubtype == .albumRegular, album.canPerform(.addContent) {
                     PHAssetCollectionChangeRequest(for: album)?.addAssets([new] as NSArray)
@@ -439,6 +506,57 @@ enum VideoLibrary {
             }
         }
         return created.id
+    }
+
+    /// Caption, keywords and stars, which apps can only read and write since iOS 27. The tools this is built with
+    /// don't know them yet, so everything is asked for by name, and only used if it is there.
+    /// On its own and after the copy was saved, so that nothing here can harm the copy.
+    static func copyNotes(from original: String, to copy: String) async {
+        await Task.detached {
+            func asset(_ id: String) -> PHAsset? { PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject }
+            func value(_ key: String, of object: NSObject) -> Any? {
+                object.responds(to: NSSelectorFromString(key)) ? object.value(forKey: key) : nil
+            }
+            guard let old = asset(original), let new = asset(copy) else { return }
+            let details = value("extendedMetadata", of: old) as? NSObject
+            let caption = details.flatMap { value("caption", of: $0) as? String } ?? ""
+            let keywords = details.flatMap { value("keywords", of: $0) as? [String] } ?? []
+            let stars = (value("rating", of: old) as? NSNumber)?.intValue ?? 0
+            guard !caption.isEmpty || !keywords.isEmpty || stars != 0 else { return }
+            try? await PHPhotoLibrary.shared().performChanges {
+                let request = PHAssetChangeRequest(for: new)
+                if !caption.isEmpty, request.responds(to: NSSelectorFromString("setCaption:")) {
+                    request.setValue(caption, forKey: "caption")
+                }
+                if stars != 0, request.responds(to: NSSelectorFromString("setRating:")) {
+                    request.setValue(NSNumber(value: stars), forKey: "rating")
+                }
+                let add = NSSelectorFromString("addKeyword:")
+                if request.responds(to: add) { for word in keywords { request.perform(add, with: word) } }
+            }
+        }.value
+    }
+
+    static var canCopyNotes: Bool {
+        PHAsset.instancesRespond(to: NSSelectorFromString("extendedMetadata"))
+            && ["setCaption:", "setRating:", "addKeyword:"].allSatisfy {
+                PHAssetChangeRequest.instancesRespond(to: NSSelectorFromString($0))
+            }
+    }
+
+    /// Frame rates of videos that are on the phone, as many as can be read in a few seconds.
+    static func frameRates(of assets: [PHAsset], within seconds: Double) async -> [String: Double] {
+        let end = Date().addingTimeInterval(seconds)
+        var found: [String: Double] = [:]
+        for start in stride(from: 0, to: assets.count, by: 6) where Date() < end && !Task.isCancelled {
+            await withTaskGroup(of: (String, Double?).self) { group in
+                for asset in assets[start..<min(start + 6, assets.count)] {
+                    group.addTask { (asset.localIdentifier, await frameRate(of: asset, allowDownload: false)) }
+                }
+                for await (id, rate) in group { found[id] = rate }
+            }
+        }
+        return found
     }
 
     /// Written inside the change block and only read once that is over.

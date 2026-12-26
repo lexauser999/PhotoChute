@@ -14,6 +14,7 @@ enum ShareExport {
         do {
             var files: [URL] = []
             for (index, asset) in assets.enumerated() {
+                try Task.checkCancellation()
                 let place = target.appendingPathComponent(String(index), isDirectory: true)
                 try FileManager.default.createDirectory(at: place, withIntermediateDirectories: true)
                 files += try await export(asset, to: place)
@@ -55,33 +56,30 @@ enum ShareExport {
     }
 }
 
-/// Shows progress while the files are prepared, then the share sheet.
-struct ShareButton<Label: View>: View {
-    let items: () -> [Item]
-    @ViewBuilder let label: () -> Label
-    @State private var isPreparing = false
-
-    var body: some View {
-        Button {
-            isPreparing = true
-            Task {
-                await share(items())
-                isPreparing = false
-            }
-        } label: {
-            label().opacity(isPreparing ? 0 : 1).overlay { if isPreparing { ProgressView().tint(.white) } }
-        }
-        .disabled(isPreparing)
-        .accessibilityLabel("Share")
-        .accessibilityIdentifier("share")
-    }
-}
-
+/// Prepares the files and shows the share sheet. If that takes a while, it says so and can be stopped.
 @MainActor
 func share(_ items: [Item]) async {
     guard !items.isEmpty else { return }
-    do {
-        let export = try await ShareExport.export(items.map(\.asset))
+    let assets = items.map(\.asset)
+    let work = Task.detached { try await ShareExport.export(assets) }
+    let note = UIAlertController(
+        title: "Preparing \(itemCount(items.count))", message: "Originals in iCloud are loaded first.", preferredStyle: .alert)
+    note.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in work.cancel() })
+    let timer = Task {
+        try await Task.sleep(nanoseconds: 700_000_000)
+        Presenter.front?.present(note, animated: true)
+    }
+    let result = await work.result
+    timer.cancel()
+    if note.presentingViewController != nil, !note.isBeingDismissed {
+        await withCheckedContinuation { done in note.dismiss(animated: true) { done.resume() } }
+    }
+    switch result {
+    case .success(let export):
+        guard !work.isCancelled else {
+            try? FileManager.default.removeItem(at: export.folder)
+            return
+        }
         let sheet = UIActivityViewController(activityItems: export.files, applicationActivities: nil)
         sheet.completionWithItemsHandler = { activity, completed, _, _ in
             // Also called when one app is cancelled while the sheet stays open.
@@ -90,7 +88,7 @@ func share(_ items: [Item]) async {
         let front = Presenter.front
         sheet.popoverPresentationController?.sourceView = front?.view
         front?.present(sheet, animated: true)
-    } catch {
-        Presenter.alert("This couldn't be shared. \(error.localizedDescription)")
+    case .failure(let error):
+        if !work.isCancelled { Presenter.alert("This couldn't be shared. \(error.localizedDescription)") }
     }
 }

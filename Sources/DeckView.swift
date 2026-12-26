@@ -49,14 +49,14 @@ struct DeckView: View {
             header(deck)
             // Everything around the card keeps its height. If the card changed size with every photo,
             // it would jump while the next one slides in.
-            if let shown = current ?? model.item(deck.previous) {
+            if let shown = current ?? model.item(deck.last) {
                 details(shown, deck).opacity(current == nil ? 0 : 1).accessibilityHidden(current == nil)
             }
             ZStack {
                 if current == nil, model.deck != nil { finished(deck) }
                 CardStage(
                     front: model.upcoming(),
-                    previous: model.item(deck.previous),
+                    previous: model.previous,
                     handle: parts.stage,
                     canDecide: { model.canDecide($0, $1) },
                     onDecide: decide,
@@ -109,12 +109,14 @@ struct DeckView: View {
             parts.media.isBusy = { stage.view?.isBusy ?? false }
         }
         .onChange(of: scenePhase) { _, phase in parts.media.pause(phase != .active, for: .background) }
-        .onDisappear { parts.media.stop() }
+        .onDisappear { parts.media.close() }
         .appFont()
         .onReceive(model.shrinks.finished) { toast = Toast($0) }
         .onChange(of: sheet?.id) { _, id in parts.media.pause(id != nil, for: .covered) }
         .onChange(of: burst?.id) { _, id in parts.media.pause(id != nil, for: .covered) }
-        .fullScreenCover(item: $burst) { BurstView(item: $0, model: model) { toast = Toast($0) } }
+        .fullScreenCover(item: $burst) { BurstView(item: $0, model: model) { text, action in
+            toast = Toast(text) { model.takeBack(action) }
+        } }
         .sheet(item: $sheet) { sheet in
             switch sheet {
             case .gallery:
@@ -141,29 +143,40 @@ struct DeckView: View {
         if wasQueued, decision == .keep { toast = Toast("Taken out of the trash") }
     }
 
-    /// The card slides back in if it is the one that left last. Otherwise the deck just goes there.
+    /// The card comes back the way it went: out of the trash, or from the left. Otherwise the deck just goes there.
     private func undo() {
-        guard let last = model.deck?.actions.last else { return }
-        let wasQueued = model.isQueued(last.id)
-        if model.deck?.previous == last.id, let stage = parts.stage.view {
-            stage.goBack { model.undo() }
-        } else {
+        guard !model.isEmptying, let last = model.deck?.actions.last else { return }
+        let item = model.item(last.place)
+        func step() -> Item? {
             _ = model.undo()
+            return model.previous
+        }
+        if let item, last.isTrashing, model.isQueued(item.id), model.deck?.current != item.id, let stage = parts.stage.view {
+            stage.dropBack(item, by: step)
+        } else if let item, model.previous?.id == item.id, let stage = parts.stage.view {
+            stage.goBack(by: step)
+        } else {
+            _ = step()
             Haptics.tick()
         }
-        if model.isQueued(last.id) != wasQueued {
-            toast = Toast(wasQueued ? "Taken out of the trash" : "Back in the trash")
+        // One card that comes back says enough.
+        let out = last.changes.filter { $0.isQueued && !$0.wasQueued }.count
+        let back = last.changes.filter { $0.wasQueued && !$0.isQueued }.count
+        if out > 1 || (out == 1 && last.place == nil) {
+            toast = Toast("\(itemCount(out)) taken out of the trash")
+        } else if back > 0 {
+            toast = Toast("\(itemCount(back)) back in the trash")
         }
     }
 
     private func open(_ item: Item) {
         parts.media.pause(true, for: .covered)
-        Viewer.open(model.deck?.ids ?? [item.id], at: item.id, model: model) { last, passed in
+        // The trash isn't part of the deck any more, except for an item someone opened on purpose.
+        let ids = model.deck?.ids.filter { !model.isQueued($0) || $0 == item.id } ?? [item.id]
+        Viewer.open(ids, at: item.id, model: model, media: parts.media) { last in
             parts.media.pause(false, for: .covered)
-            // Paging through them counts as looking, just like swiping.
-            model.markSeen(passed.subtracting([last]))
-            // Carries on from the last item looked at, unless it was just put in the trash.
-            if !model.isQueued(last) { model.jump(to: last) }
+            // Carries on from the last item looked at. Paging decides nothing.
+            if !model.isQueued(last) { model.jump(to: last) } else if last != item.id { model.moveOn(from: last) }
             // The same card may still be on top, but its video was stopped while it was covered.
             Task { @MainActor in if parts.media.item == nil { play() } }
         }
@@ -195,7 +208,7 @@ struct DeckView: View {
                 .accessibilityLabel("Close")
                 .accessibilityIdentifier("closeDeck")
                 Spacer()
-                ShrinkButton(model: model)
+                ShrinkButton(model: model) { parts.media.pause($0, for: .covered) }
                 ChuteButton(model: model) { parts.media.pause($0, for: .covered) }
             }
         }
@@ -212,7 +225,9 @@ struct DeckView: View {
                 ZStack(alignment: .leading) {
                     // Holds the height while the size is still being read.
                     Pill(text: " ").hidden()
-                    FactPills(model: model, item: item) { sheet = .shrink(item) }
+                    FactPills(
+                        model: model, item: item, onTrash: { putBack(item) }, onShrink: { sheet = .shrink(item) },
+                        onBurst: { burst = item })
                 }
                 .dynamicTypeSize(...DynamicTypeSize.xLarge)
             }
@@ -271,7 +286,32 @@ struct DeckView: View {
             Toggle(isOn: Binding(get: { model.skipsKept }, set: { model.setSkipsKept($0) })) {
                 Label("Skip Kept Items", systemImage: "forward")
             }
-            Button { model.startOver() } label: { Label("Start Over", systemImage: "arrow.counterclockwise") }
+        }
+        Section {
+            Button(role: .destructive) { startOver(deck) } label: { Label("Start Over", systemImage: "arrow.counterclockwise") }
+        }
+    }
+
+    private func putBack(_ item: Item) {
+        let action = model.setQueued(false, for: [item])
+        guard !action.changes.isEmpty else { return }
+        Haptics.tick()
+        toast = Toast("Taken out of the trash") { model.takeBack(action) }
+    }
+
+    /// Asks first, because it can forget the work of many evenings.
+    private func startOver(_ deck: Deck) {
+        let count = model.keptInDeck
+        guard count > 0 else {
+            _ = model.startOver()
+            return
+        }
+        Task {
+            let answer = await Presenter.ask(
+                "Start over?", "\(itemCount(count)) you kept in \(deck.scope.title) will count as new again. The trash stays as it is.",
+                [("Start Over", .destructive)])
+            guard answer != nil, let action = model.startOver() else { return }
+            toast = Toast("Started over") { model.takeBack(action) }
         }
     }
 
@@ -330,6 +370,7 @@ struct DeckView: View {
 
     private func finished(_ deck: Deck) -> some View {
         let queued = deck.ids.filter { model.isQueued($0) }.count
+        let kept = model.keptInDeck
         var next: Month?
         var title = "That was everything"
         if case .month(let month) = deck.scope {
@@ -339,7 +380,14 @@ struct DeckView: View {
         return ScrollView {
             VStack(spacing: 16) {
                 Image(systemName: "checkmark.circle.fill").font(.system(size: 64)).foregroundColor(.kept)
-                Text(deck.ids.isEmpty ? "Nothing to review" : title).font(.title.bold())
+                VStack(spacing: 6) {
+                    Text(deck.ids.isEmpty ? "Nothing to review" : title).font(.title.bold())
+                    if kept + queued > 0 {
+                        Text("\(kept.formatted()) kept, \(queued.formatted()) in the trash")
+                            .font(.subheadline.monospacedDigit()).foregroundColor(.subdued)
+                            .accessibilityIdentifier("finishedSummary")
+                    }
+                }
                 VStack(spacing: 10) {
                     if let next {
                         wideButton("Continue with \(next.title)", fill: .white, text: .black) {

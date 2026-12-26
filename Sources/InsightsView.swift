@@ -26,6 +26,9 @@ struct InsightsView: View {
                         if isMeasured {
                             if !stats.largest.isEmpty { largest(stats) }
                             if stats.largestMonths.count > 1 { heaviestMonths(stats) }
+                        } else {
+                            placeholder("Largest files", rows: 5)
+                            placeholder("Largest months", rows: 5)
                         }
                         if stats.years.count > 1 { years(stats) }
                         records(stats)
@@ -128,12 +131,32 @@ struct InsightsView: View {
         }
     }
 
-    private func largest(_ stats: LibraryStats) -> some View {
-        card("Largest files", note: nil) {
+    /// Keeps the place of a card that needs every size, so nothing jumps when it arrives.
+    private func placeholder(_ title: String, rows: Int) -> some View {
+        card(title, note: nil) {
             VStack(spacing: 8) {
-                ForEach(stats.largest, id: \.self) { id in
+                ForEach(0..<rows, id: \.self) { _ in
+                    HStack(spacing: 14) {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous).frame(width: 56, height: 56)
+                        RoundedRectangle(cornerRadius: 6).frame(height: 14)
+                        RoundedRectangle(cornerRadius: 6).frame(width: 56, height: 14)
+                    }
+                    .foregroundColor(.white.opacity(0.07))
+                }
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(title), still measuring")
+    }
+
+    private func largest(_ stats: LibraryStats) -> some View {
+        // What is in the trash is dealt with already.
+        let shown = Array(stats.largest.filter { model.item($0) != nil && !model.isQueued($0) }.prefix(5))
+        return card("Largest files", note: nil) {
+            VStack(spacing: 8) {
+                ForEach(shown, id: \.self) { id in
                     if let item = model.item(id) {
-                        Button { model.review(.largest, ids: stats.largest, from: id) } label: { fileRow(item) }
+                        Button { model.review(.largest, ids: shown, from: id) } label: { fileRow(item) }
                             .buttonStyle(CardButtonStyle())
                     }
                 }

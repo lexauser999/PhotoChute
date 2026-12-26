@@ -6,13 +6,40 @@ import Foundation
 struct Deck {
     typealias Test = (String) -> Bool
 
-    /// One decision, with what is needed to take it back.
-    struct Action: Equatable {
+    /// What one decision did to one item.
+    struct Change: Equatable {
         let id: String
         let wasQueued: Bool
         var wasReviewed = false
         /// What was decided. If something else changed it since, undo leaves that alone.
         var isQueued = false
+    }
+
+    /// The frames that had been chosen from a burst before a decision.
+    struct Pick: Equatable {
+        let burst: String
+        let was: [String]?
+    }
+
+    /// One decision, with what is needed to take back all of it. It can cover several items.
+    struct Action: Equatable {
+        /// Where undo returns to. Nil stays where it is.
+        var place: String?
+        var changes: [Change]
+        var picks: [Pick] = []
+
+        init(place: String?, changes: [Change], picks: [Pick] = []) {
+            self.place = place
+            self.changes = changes
+            self.picks = picks
+        }
+
+        init(id: String, wasQueued: Bool, wasReviewed: Bool = false, isQueued: Bool = false) {
+            self.init(place: id, changes: [Change(id: id, wasQueued: wasQueued, wasReviewed: wasReviewed, isQueued: isQueued)])
+        }
+
+        /// Whether it put the item it returns to into the trash.
+        var isTrashing: Bool { changes.contains { $0.id == place && $0.isQueued && !$0.wasQueued } }
     }
 
     let scope: Scope
@@ -24,7 +51,9 @@ struct Deck {
     private var trail: [String] = []
     private(set) var actions: [Action] = []
     /// Someone picked the item to start with.
-    let startsAtChoice: Bool
+    private(set) var startsAtChoice: Bool
+    /// Another one whenever the items change.
+    private(set) var version = UUID()
 
     init(scope: Scope, ids: [String], isReversed: Bool = false, from first: String? = nil, isSkipped: Test) {
         self.scope = scope
@@ -36,15 +65,28 @@ struct Deck {
     }
 
     var current: String? { position < ids.count ? ids[position] : nil }
-    /// The item passed last. After a jump it is simply the one before.
-    var previous: String? { trail.last ?? (position > 0 ? ids[position - 1] : nil) }
+    /// Where this ended, also if that item is in the trash.
+    var last: String? { trail.last ?? (position > 0 ? ids[position - 1] : nil) }
     var hasMoved: Bool { !trail.isEmpty || !actions.isEmpty }
+
+    /// The item passed last. After a jump it is simply the one before. What is in the trash has left the deck,
+    /// so nobody can swipe back to it.
+    func previous(isQueued: Test) -> String? {
+        trail.last { !isQueued($0) } ?? ids[..<position].last { !isQueued($0) }
+    }
 
     /// The first item that is still open, if something further back is already done.
     /// Works in any order, and also after jumping around.
-    func resumePoint(isDone: Test) -> Int? {
-        guard let index = ids.firstIndex(where: { !isDone($0) }), index > 0, index != position else { return nil }
+    func resumePoint(isDone: Test) -> Int? { resumePoint(firstOpen: firstOpen(isDone: isDone)) }
+
+    func resumePoint(firstOpen index: Int?) -> Int? {
+        guard let index, index > 0, index != position else { return nil }
         return index
+    }
+
+    /// `start` is for callers who know that everything before it is done.
+    func firstOpen(from start: Int = 0, isDone: Test) -> Int? {
+        start < ids.count ? ids[start...].firstIndex { !isDone($0) } : nil
     }
 
     /// The current item and the ones that follow it.
@@ -63,26 +105,65 @@ struct Deck {
         wasQueued: Bool, wasReviewed: Bool = false, isQueued: Bool = false, isSkipped: Test
     ) {
         guard let current else { return }
-        actions.append(Action(id: current, wasQueued: wasQueued, wasReviewed: wasReviewed, isQueued: isQueued))
+        advance(Action(id: current, wasQueued: wasQueued, wasReviewed: wasReviewed, isQueued: isQueued), isSkipped: isSkipped)
+    }
+
+    mutating func advance(_ action: Action, isSkipped: Test) {
+        guard let current else { return }
+        actions.append(action)
         trail.append(current)
         position = ids[(position + 1)...].firstIndex { !isSkipped($0) } ?? ids.count
     }
 
+    /// Something was decided without swiping, for instance in the large view. Undo has to know about it.
+    mutating func note(_ action: Action) { actions.append(action) }
+
     /// Only looks back. No decision changes.
     @discardableResult
-    mutating func goBack() -> String? {
-        guard let previous, let index = ids.firstIndex(of: previous) else { return nil }
-        _ = trail.popLast()
+    mutating func goBack(isQueued: Test) -> String? {
+        guard let previous = previous(isQueued: isQueued), let index = ids.firstIndex(of: previous) else { return nil }
+        trail = trail.lastIndex(of: previous).map { Array(trail[..<$0]) } ?? []
         position = index
         return previous
     }
 
-    /// Returns to the item decided last, wherever it is, and says how it was before.
+    /// Returns to the item decided last, wherever it is, and says how everything was before.
     mutating func undo() -> Action? {
-        guard let action = actions.popLast(), let index = ids.firstIndex(of: action.id) else { return nil }
-        trail = trail.lastIndex(of: action.id).map { Array(trail[..<$0]) } ?? []
-        position = index
+        guard let action = actions.popLast() else { return nil }
+        if let place = action.place, let index = ids.firstIndex(of: place) {
+            trail = trail.lastIndex(of: place).map { Array(trail[..<$0]) } ?? []
+            position = index
+        }
         return action
+    }
+
+    /// Removes the decision about exactly these items, because it was taken back somewhere else.
+    mutating func take(_ items: [String]) -> Action? {
+        let wanted = Set(items)
+        guard let index = actions.lastIndex(where: { Set($0.changes.map(\.id)) == wanted }) else { return nil }
+        return actions.remove(at: index)
+    }
+
+    /// The other way round, from the first item that is still open. Everything can still be undone.
+    mutating func reverse(isDone: Test, isSkipped: Test) {
+        ids.reverse()
+        isReversed.toggle()
+        version = UUID()
+        trail = []
+        position = ids.firstIndex { !isDone($0) } ?? ids.firstIndex { !isSkipped($0) } ?? ids.count
+    }
+
+    /// Moves on if the current item is one to be skipped from now on.
+    mutating func pass(isSkipped: Test) {
+        startsAtChoice = false
+        guard let current, isSkipped(current) else { return }
+        position = ids[position...].firstIndex { !isSkipped($0) } ?? ids.count
+    }
+
+    /// Back to the first item. Everything can still be undone.
+    mutating func restart(isSkipped: Test) {
+        trail = []
+        position = ids.firstIndex { !isSkipped($0) } ?? ids.count
     }
 
     /// Returns false if the item isn't part of this deck.
@@ -101,8 +182,14 @@ struct Deck {
         let isCurrentGone = current.map { !exists($0) } ?? false
         position = ids[..<position].filter(exists).count
         ids = ids.filter(exists)
+        version = UUID()
         trail = trail.filter(exists)
-        actions = actions.filter { exists($0.id) }
+        actions = actions.compactMap { action in
+            var left = action
+            left.changes = action.changes.filter { exists($0.id) }
+            if let place = action.place, !exists(place) { left.place = nil }
+            return left.changes.isEmpty && left.place == nil ? nil : left
+        }
         if isCurrentGone { position = ids[position...].firstIndex { !isSkipped($0) } ?? ids.count }
     }
 }

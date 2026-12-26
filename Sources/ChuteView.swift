@@ -6,6 +6,8 @@ struct ChuteView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var bytes: Int64 = 0
     @State private var hiddenFrames = 0
+    /// How many are in someone's own albums.
+    @State private var inAlbums = 0
     @State private var toast: Toast?
 
     private let columns = [GridItem(.adaptive(minimum: 110), spacing: 2)]
@@ -46,15 +48,17 @@ struct ChuteView: View {
             if !Task.isCancelled { hiddenFrames = assets.count - model.chute.count }
             let sizes = await SizeIndex.shared.sizes(of: assets)
             if !Task.isCancelled { bytes = sizes.values.reduce(0, +) }
+            // A smaller copy is in the same albums, so nothing goes missing there.
+            let ids = Set(model.chute.map(\.id).filter { !model.hasSmallerCopy($0) })
+            let count = await PhotoLibrary.count(ofItemsInAlbums: ids)
+            if !Task.isCancelled { inAlbums = count }
         }
     }
 
     private func putAllBack() {
-        let items = model.chute
-        let changed = model.setQueued(false, for: items)
-        toast = Toast("\(itemCount(changed.count)) put back") {
-            model.setQueued(true, for: changed.compactMap { model.item($0) })
-        }
+        // Nobody looked at each of them, so they are as open or as kept as they were.
+        let action = model.setQueued(false, for: model.chute, asKept: false)
+        toast = Toast("\(itemCount(action.changes.count)) put back") { model.takeBack(action) }
     }
 
     private var empty: some View {
@@ -116,9 +120,17 @@ struct ChuteView: View {
             if model.isDeleteSlow {
                 Text("Still waiting for iOS. You can close this and keep reviewing. If nothing happens, reopen PhotoChute; your trash is saved.")
                     .font(.footnote)
-            } else if favourites > 0 {
-                Label("Includes \(favourites.formatted()) of your favourites", systemImage: "heart.fill")
-                    .font(.footnote)
+            } else {
+                if favourites > 0 {
+                    Label("Includes \(favourites.formatted()) of your favourites", systemImage: "heart.fill")
+                        .font(.footnote)
+                }
+                if inAlbums > 0 {
+                    Label("\(inAlbums.formatted()) \(inAlbums == 1 ? "is" : "are") in your albums, and will be gone there too",
+                          systemImage: "rectangle.stack.fill")
+                        .font(.footnote)
+                        .accessibilityIdentifier("albumWarning")
+                }
             }
             if waiting.count > 0 {
                 Label("\(sizeText(waiting.bytes)) saved by \(waiting.count.formatted()) smaller \(waiting.count == 1 ? "copy" : "copies")",

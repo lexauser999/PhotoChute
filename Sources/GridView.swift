@@ -145,7 +145,10 @@ final class GridController: UICollectionViewController, UICollectionViewDataSour
 
     private func refreshMarks() {
         for path in collectionView.indexPathsForVisibleItems {
-            if let item = item(at: path) { mark(collectionView.cellForItem(at: path) as? GridCell, item) }
+            guard let item = item(at: path), let cell = collectionView.cellForItem(at: path) as? GridCell else { continue }
+            // An edited photo looks different now.
+            if cell.isOutdated(item) { cell.load(item, pixels: pixels) }
+            mark(cell, item)
         }
     }
 
@@ -411,9 +414,11 @@ final class GridController: UICollectionViewController, UICollectionViewDataSour
                     image: UIImage(systemName: isQueued ? "trash.slash" : "trash")
                 ) { _ in model.setQueued(!isQueued, for: [item]) },
             ]
-            if item.info.kind == .video {
+            if item.info.kind != .photo {
+                let isVideo = item.info.kind == .video
                 actions.insert(UIAction(
-                    title: "Make Smaller", image: UIImage(systemName: "arrow.down.right.and.arrow.up.left")
+                    title: isVideo ? "Make Smaller" : "Keep Only the Photo",
+                    image: UIImage(systemName: isVideo ? "arrow.down.right.and.arrow.up.left" : "livephoto.slash")
                 ) { _ in ShrinkView.open(item, model: model) }, at: 1)
             }
             if !model.isLimited {
@@ -512,6 +517,7 @@ final class GridCell: UICollectionViewCell {
     private let queued = UIImageView(image: UIImage(systemName: "trash.fill"))
     private let check = UIImageView()
     private var id: String?
+    private var modified: Date?
     private var isCurrent = false
     private var request: PHImageRequestID?
 
@@ -555,9 +561,12 @@ final class GridCell: UICollectionViewCell {
         check.frame = CGRect(x: 6, y: 6, width: 24, height: 24)
     }
 
+    func isOutdated(_ item: Item) -> Bool { id == item.id && modified != item.asset.modificationDate }
+
     func load(_ item: Item, pixels: CGSize) {
         cancel()
         id = item.id
+        modified = item.asset.modificationDate
         accessibilityLabel = item.spoken
         request = Thumbnails.manager.requestImage(
             for: item.asset, targetSize: pixels, contentMode: .aspectFill, options: Thumbnails.options

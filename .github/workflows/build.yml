@@ -99,7 +99,7 @@ jobs:
   test:
     name: test ${{ matrix.group }}
     needs: prepare
-    runs-on: macos-26
+    runs-on: ${{ matrix.os || 'macos-26' }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -115,12 +115,19 @@ jobs:
             tests: test4AlbumsAndMedia test5LivePhoto test9EmptyingTheChute
           - group: new
             tests: test8SimilarPhotos test8Albums test8LargeText test8SeveralVideos
+          # The oldest iOS the app runs on. Only the older machines still have a simulator for it.
+          - group: ios18
+            os: macos-15
+            ios: iOS-18
+            tests: test1Swiping test4AlbumsAndMedia
     steps:
       - uses: actions/checkout@v7
 
       - name: Start simulator
         run: |
-          UDID=$(xcrun simctl list devices available -j | jq -r '[.devices | to_entries[] | select(.key | contains("iOS")) | .value[] | select(.name | startswith("iPhone"))] | last | .udid')
+          # The tests are built with this version, and older ones can't run them.
+          test -z "${{ matrix.os }}" || sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
+          UDID=$(xcrun simctl list devices available -j | jq -r '[.devices | to_entries[] | select(.key | contains("${{ matrix.ios || 'iOS' }}")) | .value[] | select(.name | startswith("iPhone"))] | last | .udid')
           test -n "$UDID" && test "$UDID" != null
           echo "UDID=$UDID" >> "$GITHUB_ENV"
           xcrun simctl boot "$UDID"

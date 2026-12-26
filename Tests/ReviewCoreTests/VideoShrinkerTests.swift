@@ -131,6 +131,70 @@ final class VideoShrinkerTests: XCTestCase {
         XCTAssertTrue(places.1.values.contains { $0.hasPrefix("+48.8584") }, "The place is still in the file")
     }
 
+    /// Spatial sound comes as two tracks that belong together, of which only one is on.
+    func testTwoSoundTracksStayLinked() async throws {
+        let source = AVURLAsset(url: here.deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("UITests/Media/video-big.MOV"))
+        let two = folder.appendingPathComponent("two.mov")
+        let reader = try AVAssetReader(asset: source)
+        let writer = try AVAssetWriter(outputURL: two, fileType: .mov)
+        let video = try await picture(source)
+        let sounds = try await source.loadTracks(withMediaType: .audio)
+        let sound = try XCTUnwrap(sounds.first)
+        var pairs: [(AVAssetWriterInput, AVAssetReaderTrackOutput)] = []
+        for track in [video, sound, sound] {
+            let hint = try await track.load(.formatDescriptions).first
+            let input = AVAssetWriterInput(mediaType: track.mediaType, outputSettings: nil, sourceFormatHint: hint)
+            let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+            writer.add(input)
+            reader.add(output)
+            pairs.append((input, output))
+        }
+        let kind = AVAssetTrack.AssociationType.audioFallback.rawValue
+        writer.add(AVAssetWriterInputGroup(inputs: [pairs[1].0, pairs[2].0], defaultInput: pairs[1].0))
+        XCTAssertTrue(pairs[2].0.canAddTrackAssociation(withTrackOf: pairs[1].0, type: kind))
+        pairs[2].0.addTrackAssociation(withTrackOf: pairs[1].0, type: kind)
+        XCTAssertTrue(writer.startWriting() && reader.startReading())
+        writer.startSession(atSourceTime: .zero)
+        await withTaskGroup(of: Void.self) { group in
+            for (index, pair) in pairs.enumerated() {
+                nonisolated(unsafe) let (input, output) = pair
+                group.addTask {
+                    await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+                        input.requestMediaDataWhenReady(on: DispatchQueue(label: "copy-\(index)")) {
+                            while input.isReadyForMoreMediaData {
+                                guard let sample = output.copyNextSampleBuffer() else {
+                                    input.markAsFinished()
+                                    return done.resume()
+                                }
+                                input.append(sample)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        await writer.finishWriting()
+        XCTAssertEqual(writer.status, .completed)
+
+        let (before, after, _) = try await shrink(two, .mov, date: Date(timeIntervalSince1970: 1_750_407_330))
+        for movie in [before, after] {
+            let tracks = try await movie.loadTracks(withMediaType: .audio)
+            XCTAssertEqual(tracks.count, 2)
+            var isOn: [Bool] = []
+            var links = 0
+            for track in tracks {
+                isOn.append(try await track.load(.isEnabled))
+                links += try await track.loadAssociatedTracks(ofType: .audioFallback).count
+            }
+            let groups = try await movie.load(.trackGroups)
+            print("sound", isOn, links, groups.map(\.trackIDs))
+            XCTAssertEqual(isOn.filter { $0 }.count, 1)
+            XCTAssertEqual(links, 1)
+            XCTAssertTrue(groups.contains { $0.trackIDs.count == 2 })
+        }
+    }
+
     func testStoppingLeavesNothing() async throws {
         let source = AVURLAsset(url: here.appendingPathComponent("Media/hdr-turned.mp4"))
         let facts = try await VideoShrinker.facts(of: source, bytes: size(source.url))

@@ -92,7 +92,15 @@ enum VideoShrinker {
         progress: @escaping @Sendable (Double) -> Void
     ) async throws {
         do {
-            try await write(asset, facts: facts, plan: plan, to: url, type: type, progress: progress)
+            do {
+                try await write(asset, facts: facts, plan: plan, to: url, type: type, progress: progress)
+            } catch {
+                // Several sound tracks are linked to each other. If the file can't take the links, the sound matters more.
+                let sounds = try await asset.loadTracks(withMediaType: .audio).count
+                guard sounds > 1, !Task.isCancelled, !(error is Failure) else { throw error }
+                try? FileManager.default.removeItem(at: url)
+                try await write(asset, facts: facts, plan: plan, to: url, type: type, linksSound: false, progress: progress)
+            }
             if let date { try MovieDates.set(date, in: url) }
             try await check(url, against: asset, facts: facts)
         } catch {
@@ -102,7 +110,7 @@ enum VideoShrinker {
     }
 
     private static func write(
-        _ asset: AVAsset, facts: VideoFacts, plan: ShrinkPlan, to url: URL, type: AVFileType,
+        _ asset: AVAsset, facts: VideoFacts, plan: ShrinkPlan, to url: URL, type: AVFileType, linksSound: Bool = true,
         progress: @escaping @Sendable (Double) -> Void
     ) async throws {
         guard let picture = try await asset.loadTracks(withMediaType: .video).first else { throw Failure.noPicture }
@@ -162,12 +170,14 @@ enum VideoShrinker {
         input.mediaTimeScale = timescale
         var pairs = [(input, source)]
 
+        var sounds: [(track: AVAssetTrack, input: AVAssetWriterInput)] = []
         for track in try await asset.loadTracks(withMediaType: .audio) {
             let (formats, isEnabled, language) = try await track.load(.formatDescriptions, .isEnabled, .languageCode)
             let input = AVAssetWriterInput(mediaType: .audio, outputSettings: nil, sourceFormatHint: formats.first)
             input.marksOutputTrackAsEnabled = isEnabled
             input.languageCode = language
             pairs.append((input, AVAssetReaderTrackOutput(track: track, outputSettings: nil)))
+            sounds.append((track, input))
         }
         for (input, output) in pairs {
             input.expectsMediaDataInRealTime = false
@@ -175,6 +185,8 @@ enum VideoShrinker {
             writer.add(input)
             reader.add(output)
         }
+
+        if linksSound, sounds.count > 1 { try await link(sounds, of: asset, in: writer) }
 
         guard writer.startWriting() else { throw writer.error ?? Failure.incomplete }
         guard reader.startReading() else {
@@ -195,6 +207,34 @@ enum VideoShrinker {
         }
         await writer.finishWriting()
         guard writer.status == .completed else { throw writer.error ?? Failure.incomplete }
+    }
+
+    /// Spatial sound comes with a plain stereo track, and players have to know that only one of them is to be heard
+    /// and which one replaces the other.
+    private static func link(
+        _ sounds: [(track: AVAssetTrack, input: AVAssetWriterInput)], of asset: AVAsset, in writer: AVAssetWriter
+    ) async throws {
+        func input(_ id: CMPersistentTrackID) -> AVAssetWriterInput? { sounds.first { $0.track.trackID == id }?.input }
+        for group in try await asset.load(.trackGroups) {
+            let members = sounds.filter { group.trackIDs.contains(NSNumber(value: $0.track.trackID)) }
+            guard members.count > 1 else { continue }
+            var first = members[0].input
+            for member in members where try await member.track.load(.isEnabled) {
+                first = member.input
+                break
+            }
+            let new = AVAssetWriterInputGroup(inputs: members.map(\.input), defaultInput: first)
+            if writer.canAdd(new) { writer.add(new) }
+        }
+        let kind = AVAssetTrack.AssociationType.audioFallback
+        for sound in sounds {
+            for other in try await sound.track.loadAssociatedTracks(ofType: kind) {
+                if let fallback = input(other.trackID),
+                   sound.input.canAddTrackAssociation(withTrackOf: fallback, type: kind.rawValue) {
+                    sound.input.addTrackAssociation(withTrackOf: fallback, type: kind.rawValue)
+                }
+            }
+        }
     }
 
     /// Picture and sound each at their own pace, since the writer decides which one it needs next.

@@ -8,9 +8,10 @@ struct CompareView: View {
     let items: [Item]
     /// The one that looks best, if that is clear.
     let best: String?
-    let onDone: (Set<String>) -> Void
+    /// Returns true if it shows something else in this place, so nothing has to close.
+    let onDone: (Set<String>) -> Bool
     /// Only for photos that the app put together itself.
-    var onNotSimilar: (() -> Void)?
+    var onNotSimilar: (() -> Bool)?
 
     @StateObject private var state: ViewerState
     @State private var kept: Set<String>
@@ -19,7 +20,7 @@ struct CompareView: View {
 
     init(
         title: String, items: [Item], kept: Set<String> = [], best: String? = nil,
-        onNotSimilar: (() -> Void)? = nil, onDone: @escaping (Set<String>) -> Void
+        onNotSimilar: (() -> Bool)? = nil, onDone: @escaping (Set<String>) -> Bool
     ) {
         self.title = title
         self.items = items
@@ -28,8 +29,11 @@ struct CompareView: View {
         self.onDone = onDone
         let byID = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         _kept = State(initialValue: kept)
-        _state = StateObject(wrappedValue: ViewerState(
-            ids: items.map(\.id), index: items.firstIndex { $0.id == best } ?? 0) { byID[$0] })
+        _state = StateObject(wrappedValue: {
+            let state = ViewerState(ids: items.map(\.id), index: items.firstIndex { $0.id == best } ?? 0) { byID[$0] }
+            state.keepsPlace = true
+            return state
+        }())
     }
 
     var body: some View {
@@ -74,7 +78,7 @@ struct CompareView: View {
         .appFont()
         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
         .onAppear { state.close = { dismiss() } }
-        .onDisappear { state.media.stop() }
+        .onDisappear { state.media.close() }
         .onChange(of: scenePhase) { _, phase in state.media.pause(phase != .active, for: .background) }
     }
 
@@ -103,7 +107,7 @@ struct CompareView: View {
                 Spacer()
                 if let onNotSimilar {
                     Menu {
-                        Button { onNotSimilar(); dismiss() } label: { Label("Not Similar", systemImage: "rectangle.on.rectangle.slash") }
+                        Button { if !onNotSimilar() { dismiss() } } label: { Label("Not Similar", systemImage: "rectangle.on.rectangle.slash") }
                     } label: { Image(systemName: "ellipsis").font(.headline).frame(width: 44, height: 44).contentShape(Rectangle()) }
                         .accessibilityLabel("More")
                         .accessibilityIdentifier("compareMore")
@@ -163,8 +167,7 @@ struct CompareView: View {
     }
 
     private func finish() {
-        onDone(kept)
-        dismiss()
+        if !onDone(kept) { dismiss() }
     }
 }
 
@@ -172,7 +175,7 @@ struct CompareView: View {
 struct BurstView: View {
     let item: Item
     let model: GalleryModel
-    var onDone: (String) -> Void = { _ in }
+    var onDone: (String, Deck.Action) -> Void = { _, _ in }
     @State private var frames: [Item]?
 
     var body: some View {
@@ -180,10 +183,11 @@ struct BurstView: View {
             Color.canvas.ignoresSafeArea()
             if let frames {
                 CompareView(title: "Burst", items: frames, kept: Set(model.pickedFrames(in: item.asset.burstIdentifier) ?? [])) { kept in
-                    guard let burst = item.asset.burstIdentifier else { return }
-                    model.pick(kept, from: frames.map(\.asset), in: burst)
+                    guard let burst = item.asset.burstIdentifier else { return false }
+                    let action = model.pick(kept, from: frames.map(\.asset), in: burst)
                     let rest = frames.count - kept.count
-                    onDone(rest == 0 ? "All frames kept" : "\(kept.count.formatted()) kept, \(rest.formatted()) in the trash")
+                    onDone(rest == 0 ? "All frames kept" : "\(kept.count.formatted()) kept, \(rest.formatted()) in the trash", action)
+                    return false
                 }
             } else {
                 ProgressView().tint(.white)
@@ -204,7 +208,9 @@ struct BurstView: View {
 struct SimilarView: View {
     @ObservedObject var model: GalleryModel
     @ObservedObject private var finder: SimilarFinder
-    @State private var open: Group?
+    @State private var isOpen = false
+    /// The group being compared. The next one takes its place without going back to the list.
+    @State private var current: Group?
     @State private var toast: Toast?
 
     /// What is left of a group after leaving out the trash.
@@ -253,6 +259,11 @@ struct SimilarView: View {
                         text: "Photos that look alike and were taken within a minute show up here.", color: .kept)
                 }
                 ForEach(groups) { row($0) }
+                if finder.unread > 0, finder.progress == nil {
+                    Text("\(finder.unread == 1 ? "1 photo" : "\(finder.unread.formatted()) photos") couldn't be compared, probably because only a small version is on this iPhone. The rest is in iCloud.")
+                        .font(.footnote.monospacedDigit()).foregroundColor(.subdued)
+                        .accessibilityIdentifier("similarUnread")
+                }
             }
             .padding(16)
         }
@@ -263,11 +274,21 @@ struct SimilarView: View {
         .toolbar { ToolbarItem(placement: .navigationBarTrailing) { StatusButtons(model: model) } }
         .overlay(alignment: .bottom) { ToastView(toast: $toast).padding(.bottom, 16) }
         .task(id: model.version) { finder.start() }
-        .fullScreenCover(item: $open) { compare($0) }
+        .fullScreenCover(isPresented: $isOpen) {
+            ZStack(alignment: .bottom) {
+                Color.canvas.ignoresSafeArea()
+                if let current { compare(current, left: groups.count).id(current.id) }
+                // Above the buttons and the small pictures.
+                ToastView(toast: $toast).padding(.bottom, 220)
+            }
+            .foregroundColor(.white)
+            .preferredColorScheme(.dark)
+            .appFont()
+        }
     }
 
     private func row(_ group: Group) -> some View {
-        Button { open = group } label: {
+        Button { current = group; isOpen = true } label: {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
                     Text("\(group.items.count.formatted()) photos").font(.headline)
@@ -299,27 +320,49 @@ struct SimilarView: View {
         .accessibilityIdentifier("similarGroup")
     }
 
-    private func compare(_ group: Group) -> some View {
+    private func compare(_ group: Group, left: Int) -> some View {
         CompareView(
-            title: "Similar photos", items: group.items,
+            title: left > 1 ? "Similar photos, \(left.formatted()) groups" : "Similar photos", items: group.items,
             // A favourite was chosen before, so it starts out as kept.
             kept: Set(group.items.filter { model.isFavourite($0) }.map(\.id)), best: group.best,
-            onNotSimilar: { setApart(group) }
+            onNotSimilar: {
+                let next = self.next(after: group)
+                setApart(group)
+                return show(next)
+            }
         ) { kept in
-            let moved = model.setQueued(true, for: group.items.filter { !kept.contains($0.id) })
-            model.markSeen(kept)
+            let next = self.next(after: group)
+            let action = model.sort(group.items, keeping: kept)
             // Those that stay were chosen on purpose, so they don't come up again.
             let rest = group.items.filter { kept.contains($0.id) }.map(\.id)
             if rest.count > 1 { model.setNotSimilar(true, rest) }
-            toast = Toast(moved.isEmpty ? "All kept" : "\(itemCount(moved.count)) moved to the trash") {
-                model.takeBack(moved)
+            let moved = action.changes.filter(\.isQueued).count
+            toast = Toast(moved == 0 ? "All kept" : "\(itemCount(moved)) moved to the trash") {
+                model.takeBack(action)
                 model.setNotSimilar(false, rest)
+                if isOpen { current = group }
             }
+            return show(next)
         }
+    }
+
+    /// The one below it in the list, or else whatever is left.
+    private func next(after group: Group) -> Group? {
+        let all = groups
+        guard let index = all.firstIndex(where: { $0.id == group.id }) else { return all.first }
+        return index + 1 < all.count ? all[index + 1] : all.first { $0.id != group.id }
+    }
+
+    private func show(_ next: Group?) -> Bool {
+        if let next { current = next }
+        return next != nil
     }
 
     private func setApart(_ group: Group) {
         model.setNotSimilar(true, group.ids)
-        toast = Toast("Won't be shown together again") { model.setNotSimilar(false, group.ids) }
+        toast = Toast("Won't be shown together again") {
+            model.setNotSimilar(false, group.ids)
+            if isOpen { current = group }
+        }
     }
 }

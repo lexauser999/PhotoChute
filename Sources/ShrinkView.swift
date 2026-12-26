@@ -42,7 +42,8 @@ struct ShrinkView: View {
                             .frame(width: 64, height: 64)
                             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(items.count == 1 ? items[0].moment : "\(items.count.formatted()) videos").font(.headline)
+                            Text(items.count == 1 ? items[0].moment : "\(items.count.formatted()) \(isVideo ? "videos" : "Live Photos")")
+                                .font(.headline)
                             Text(subtitle).font(.subheadline.monospacedDigit()).foregroundColor(.subdued)
                         }
                         Spacer(minLength: 0)
@@ -65,12 +66,12 @@ struct ShrinkView: View {
         .appFont()
         .presentationDetents([.large])
         .task {
-            if !isVideo { await lookAtLivePhoto() } else if items.count == 1 { await lookAtOne(items[0]) } else { await lookAtMany() }
+            if !isVideo { await lookAtLivePhotos() } else if items.count == 1 { await lookAtOne(items[0]) } else { await lookAtMany() }
         }
     }
 
     private var subtitle: String {
-        let length = isVideo ? durationText(items.reduce(0) { $0 + $1.info.duration }) : "Live Photo"
+        let length = isVideo ? durationText(items.reduce(0) { $0 + $1.info.duration }) : items.count == 1 ? "Live Photo" : nil
         return [length, bytes.map(sizeText)].compactMap { $0 }.joined(separator: "  ·  ")
     }
 
@@ -81,9 +82,9 @@ struct ShrinkView: View {
     }
 
     /// Judged by what the library knows, without opening the file.
-    private static func roughFacts(_ item: Item, bytes: Int64) -> VideoFacts {
+    private static func roughFacts(_ item: Item, bytes: Int64, rate: Double? = nil) -> VideoFacts {
         VideoFacts(
-            width: item.asset.pixelWidth, height: item.asset.pixelHeight, framesPerSecond: 30,
+            width: item.asset.pixelWidth, height: item.asset.pixelHeight, framesPerSecond: rate ?? 30,
             seconds: item.asset.duration, bytes: bytes, otherRate: 200_000)
     }
 
@@ -137,13 +138,15 @@ struct ShrinkView: View {
         // What is in the trash may have a smaller copy already, and leaves anyway.
         let usable = items.filter { Self.canShrink($0) && !model.shrinks.isBusy($0.id) && !model.isQueued($0.id) }
         let sizes = await SizeIndex.shared.sizes(of: usable.map(\.asset))
+        // Twice the frames need more space, so the estimate has to know.
+        let rates = await VideoLibrary.frameRates(of: usable.map(\.asset), within: 4)
         guard !Task.isCancelled else { return }
         bytes = sizes.values.reduce(0, +)
         let found = ShrinkPlan.Level.allCases.compactMap { level -> Choice? in
             // Each video goes only as far as asked. Those that wouldn't get smaller are left alone.
             let plans = usable.compactMap { item -> (Item, Int64, Int64)? in
                 guard let size = sizes[item.id],
-                      let plan = ShrinkPlan.plan(level, for: Self.roughFacts(item, bytes: size)) else { return nil }
+                      let plan = ShrinkPlan.plan(level, for: Self.roughFacts(item, bytes: size, rate: rates[item.id])) else { return nil }
                 return (item, size, plan.bytes)
             }
             guard !plans.isEmpty else { return nil }
@@ -166,22 +169,39 @@ struct ShrinkView: View {
         phase = .choosing(choices, notes: notes)
     }
 
-    private func lookAtLivePhoto() async {
-        let item = items[0]
-        guard !model.shrinks.isBusy(item.id) else {
-            phase = .impossible("This is already being worked on.")
+    private func lookAtLivePhotos() async {
+        let usable = items.filter { !model.shrinks.isBusy($0.id) && (items.count == 1 || !model.isQueued($0.id)) }
+        guard !usable.isEmpty else {
+            phase = .impossible(items.count == 1 ? "This is already being worked on." : "They are in the trash or already being worked on.")
             return
         }
-        guard let sizes = await VideoLibrary.stillSizes(of: item.asset) else {
-            phase = .impossible("iOS doesn't tell how large its parts are.")
+        var found: [(item: Item, before: Int64, after: Int64)] = []
+        for item in usable {
+            if let sizes = await VideoLibrary.stillSizes(of: item.asset) { found.append((item, sizes.before, sizes.after)) }
+            guard !Task.isCancelled else { return }
+        }
+        guard !found.isEmpty else {
+            phase = .impossible("iOS doesn't tell how large the parts are.")
             return
         }
-        bytes = sizes.before
+        let (before, after) = (found.reduce(0) { $0 + $1.before }, found.reduce(0) { $0 + $1.after })
+        bytes = before
+        let isOne = items.count == 1
+        var notes = [isOne
+            ? "The photo is copied as it is. Its movement and sound are left out."
+            : "The photos are copied as they are. Their movement and sound are left out."]
+        if isOne, await VideoLibrary.isEdited(items[0].asset) {
+            notes.append("Your edits are part of the copy. They can't be taken back there, only in the original.")
+        }
+        if !VideoLibrary.hasSpace(for: after / 2) {
+            notes.insert("There may not be enough free space for all of this. What doesn't fit is skipped.", at: 0)
+        }
+        let count = found.count == items.count ? "All \(found.count.formatted())" : "\(found.count.formatted()) of \(items.count.formatted())"
         phase = .choosing([Choice(
-            id: "still", title: "Photo without movement", text: "Same quality",
-            before: sizes.before, after: sizes.after, items: [item], work: .still)], notes: [
-                "The photo is copied as it is. Its movement and sound are left out" + (item.asset.location == nil ? "." : ", and the place stays."),
-            ] + Self.usualNotes(model, count: 1))
+            id: "still", title: isOne ? "Photo without movement" : "Photos without movement",
+            text: isOne ? "Same quality" : "\(count), same quality",
+            before: before, after: after, items: found.map(\.item), work: .still)],
+            notes: notes + Self.usualNotes(model, count: found.count))
     }
 
     private static func title(_ level: ShrinkPlan.Level) -> String {
@@ -193,7 +213,8 @@ struct ShrinkView: View {
     }
 
     private static func usualNotes(_ model: GalleryModel, count: Int) -> [String] {
-        let kept = "Date, time, place, file name, file type and favourite stay the same."
+        var kept = "Date, time, place, file name, file type and favourite stay the same."
+        if VideoLibrary.canCopyNotes { kept += " Captions, keywords and stars are copied too." }
         return [
             "You can keep using PhotoChute while it works. " + kept
                 + (model.isLimited ? " Albums can only be kept with access to all photos." : " So do albums."),
@@ -273,9 +294,13 @@ struct ShrinkView: View {
 /// A ring that fills up while videos are made smaller. Not there when there is nothing to tell.
 struct ShrinkButton: View {
     @ObservedObject var queue: ShrinkQueue
+    let onOpenChange: (Bool) -> Void
     @State private var isOpen = false
 
-    init(model: GalleryModel) { queue = model.shrinks }
+    init(model: GalleryModel, onOpenChange: @escaping (Bool) -> Void = { _ in }) {
+        queue = model.shrinks
+        self.onOpenChange = onOpenChange
+    }
 
     var body: some View {
         ZStack {
@@ -288,6 +313,7 @@ struct ShrinkButton: View {
                 .accessibilityIdentifier("shrinks")
             }
         }
+        .onChange(of: isOpen) { _, isOpen in onOpenChange(isOpen) }
         // The list stays up when its last video is removed from it.
         .sheet(isPresented: $isOpen, onDismiss: { queue.clearFinished() }) { ShrinkListView(queue: queue) }
     }
@@ -389,7 +415,9 @@ struct ShrinkListView: View {
 
     private func look(at job: ShrinkJob) {
         guard case .done(_, _, let copy?, _) = job.phase, let model = queue.model else { return }
-        Viewer.open([copy, job.item.id].filter { model.item($0) != nil }, at: copy, model: model)
+        let isBoth = model.item(job.item.id) != nil
+        Viewer.open(isBoth ? [copy, job.item.id] : [copy], at: copy, model: model,
+                    labels: isBoth ? [job.work == .still ? "Photo only" : "Smaller", "Original"] : [])
     }
 
     private func isDone(_ job: ShrinkJob) -> Bool { if case .done = job.phase { return true } else { return false } }

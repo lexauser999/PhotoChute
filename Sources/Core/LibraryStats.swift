@@ -40,7 +40,7 @@ struct LibraryStats {
     private(set) var groups: [Group: Total] = [:]
     private(set) var years: [Year] = []
     private(set) var months: [Month: Total] = [:]
-    /// Largest first.
+    /// Largest first. More than are shown, because some of them may be in the trash.
     private(set) var largest: [String] = []
     /// Sets that are usually worth a look.
     private(set) var targets: [Scope: Total] = [:]
@@ -75,7 +75,7 @@ struct LibraryStats {
         }
         // Each size is looked up once, because looking up text for every comparison is slow.
         largest = infos.compactMap { info in sizes[info.id].map { (info.id, $0) } }
-            .sorted { $0.1 > $1.1 }.prefix(5).map(\.0)
+            .sorted { $0.1 > $1.1 }.prefix(100).map(\.0)
         if let first = perYear.keys.min(), let last = perYear.keys.max() {
             // Empty years stay visible as gaps.
             years = (first...last).map { Year(year: $0, total: perYear[$0] ?? Total()) }

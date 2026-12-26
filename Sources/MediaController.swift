@@ -111,6 +111,8 @@ final class MediaController: ObservableObject {
     private var isScrubbing = false
     private var isSeeking = false
     private var pendingSeek: Double?
+    /// Where one video goes on, after it was seen in another view.
+    private var resume: (id: String, seconds: Double, isPlaying: Bool)?
 
     /// Never interrupts music, and follows the silent switch.
     nonisolated static func useQuietAudio() {
@@ -160,6 +162,30 @@ final class MediaController: ObservableObject {
                 waiting.clear()
             }
         }
+    }
+
+    /// Leaves no sound behind, and the silent switch counts again.
+    func close() {
+        stop()
+        setSound(false)
+    }
+
+    /// Goes on with what another one was playing: the same place in the video, and the same sound.
+    func carryOn(from other: MediaController) {
+        setSound(other.isSoundOn)
+        guard let item = other.item, item.info.kind == .video, other.phase == .ready else { return }
+        if self.item?.id == item.id, phase == .ready {
+            isPlaying = other.isPlaying
+            scrub(to: other.time, isEditing: false)
+        } else {
+            resume = (item.id, other.time, other.isPlaying)
+        }
+    }
+
+    /// The next video starts where this one is, to compare the two.
+    func holdPlace(for item: Item) {
+        guard self.item?.info.kind == .video, phase == .ready else { return }
+        resume = (item.id, time, isPlaying)
     }
 
     func stop() {
@@ -306,6 +332,12 @@ final class MediaController: ObservableObject {
         phase = .ready
         // Someone who turned this off in Settings starts videos themselves.
         isPlaying = UIAccessibility.isVideoAutoplayEnabled
+        if let resume, resume.id == item?.id {
+            isPlaying = resume.isPlaying
+            time = resume.seconds
+            player.seek(to: CMTime(seconds: resume.seconds, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+        }
+        resume = nil
         resumeOrPause()
     }
 
@@ -315,8 +347,11 @@ final class MediaController: ObservableObject {
         resumeOrPause()
     }
 
-    func toggleSound() {
-        isSoundOn.toggle()
+    func toggleSound() { setSound(!isSoundOn) }
+
+    private func setSound(_ isOn: Bool) {
+        guard isOn != isSoundOn else { return }
+        isSoundOn = isOn
         let session = AVAudioSession.sharedInstance()
         if isSoundOn {
             // Someone who asks for sound gets it, even in silent mode. Music keeps playing.

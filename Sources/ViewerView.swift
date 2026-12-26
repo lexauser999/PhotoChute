@@ -5,12 +5,22 @@ import SwiftUI
 /// Looks at a photo without anything around it, to zoom in. Everything else is done in the deck.
 @MainActor
 enum Viewer {
+    /// `media` is what plays behind it. The large view goes on from there, and hands it back.
+    /// `labels` name the pages when there are only a few to compare. They then share zoom and place.
     static func open(
-        _ ids: [String], at id: String, model: GalleryModel,
-        onClose: @escaping (_ last: String, _ passed: Set<String>) -> Void = { _, _ in }
+        _ ids: [String], at id: String, model: GalleryModel, media: MediaController? = nil, labels: [String] = [],
+        onClose: @escaping (_ last: String) -> Void = { _ in }
     ) {
         guard let index = ids.firstIndex(of: id), let front = Presenter.front else { return }
         let state = ViewerState(ids: ids, index: index) { model.item($0) }
+        state.labels = labels
+        state.keepsPlace = !labels.isEmpty
+        state.origin = media
+        if let media {
+            state.media.carryOn(from: media)
+            // Someone who puts an item in the trash and moves on can't get back to it, just like when swiping.
+            state.isHidden = { [weak model] in model?.isQueued($0) ?? false }
+        }
         let host = UIHostingController(rootView: ViewerView(model: model, state: state, onClose: onClose))
         host.modalPresentationStyle = .fullScreen
         host.view.backgroundColor = .black
@@ -28,9 +38,14 @@ enum Viewer {
 final class ViewerState: ObservableObject {
     let ids: [String]
     let item: (String) -> Item?
-    @Published var index: Int { didSet { passed.insert(ids[oldValue]) } }
-    /// What was looked at before the item on screen.
-    private(set) var passed: Set<String> = []
+    @Published var index: Int
+    var labels: [String] = []
+    /// The next page shows the same part of the picture, and the same moment of a video.
+    var keepsPlace = false
+    /// Pages to leave out from now on.
+    var isHidden: (String) -> Bool = { _ in false }
+    /// The player of the screen behind.
+    var origin: MediaController?
     @Published var showsControls = true
     let media = MediaController()
     var close: () -> Void = {}
@@ -48,7 +63,7 @@ final class ViewerState: ObservableObject {
 struct ViewerView: View {
     @ObservedObject var model: GalleryModel
     @ObservedObject var state: ViewerState
-    let onClose: (String, Set<String>) -> Void
+    let onClose: (String) -> Void
     @Environment(\.verticalSizeClass) private var height
     @Environment(\.scenePhase) private var scenePhase
 
@@ -73,8 +88,9 @@ struct ViewerView: View {
         .onChange(of: scenePhase) { _, phase in state.media.pause(phase != .active, for: .background) }
         .onDisappear {
             AppDelegate.allowLandscape(false)
-            state.media.stop()
-            onClose(state.id, state.passed)
+            onClose(state.id)
+            if let origin = state.origin { origin.carryOn(from: state.media) }
+            if state.origin == nil { state.media.close() } else { state.media.stop() }
         }
         .accessibilityAction(.escape) { state.close() }
     }
@@ -128,8 +144,17 @@ struct ViewerView: View {
     }
 
     private var bottom: some View {
-        MediaBar(media: state.media)
-            .padding(.horizontal, 16)
+        VStack(spacing: 10) {
+            if !state.labels.isEmpty { names }
+            MediaBar(media: state.media).padding(.horizontal, 16)
+            // Held sideways, the photo needs the room.
+            if state.ids.count > 1, state.labels.isEmpty, height != .compact {
+                FilmStrip(
+                    ids: state.ids, index: state.index, item: state.item, isDimmed: { model.isQueued($0) && state.origin != nil }
+                ) { state.go($0) }
+                    .frame(height: FilmStrip.height)
+            }
+        }
             .padding(.top, 32)
             .padding(.bottom, 8)
             .background {
@@ -137,6 +162,25 @@ struct ViewerView: View {
                     .ignoresSafeArea()
                     .allowsHitTesting(false)
             }
+    }
+
+    private var names: some View {
+        HStack(spacing: 4) {
+            ForEach(Array(state.labels.enumerated()), id: \.offset) { index, name in
+                Button { state.go(index) } label: {
+                    Text(name).font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.7)
+                        .foregroundColor(index == state.index ? .ink : .white)
+                        .padding(.horizontal, 16).frame(minHeight: 40)
+                        .background(index == state.index ? .white : .clear, in: Capsule())
+                        .contentShape(Capsule())
+                }
+                .accessibilityAddTraits(index == state.index ? .isSelected : [])
+                .accessibilityIdentifier("compare-\(name)")
+            }
+        }
+        .padding(3)
+        .background(.black.opacity(0.6), in: Capsule())
+        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
     }
 }
 
@@ -173,7 +217,8 @@ struct Pager: UIViewControllerRepresentable {
         init(state: ViewerState) { self.state = state }
 
         private func go(to index: Int) {
-            guard let pager, index != state.index, let page = page(index) else { return }
+            guard let pager, index != state.index, !state.isHidden(state.ids[index]), let page = page(index) else { return }
+            handOver(to: page)
             // Without movement, two similar photos can be compared like a flip book.
             pager.setViewControllers([page], direction: .forward, animated: false)
             state.index = index
@@ -187,15 +232,36 @@ struct Pager: UIViewControllerRepresentable {
             return page
         }
 
-        fileprivate func play(_ page: PageController) { state.media.show(page.item, in: page.mediaHost) }
+        /// Zooming in on the same face in several photos would otherwise start again with every photo.
+        private func handOver(to page: PageController) {
+            guard state.keepsPlace, let current = pager?.viewControllers?.first as? PageController, current !== page else { return }
+            page.place = current.place
+        }
+
+        fileprivate func play(_ page: PageController) {
+            if state.keepsPlace { state.media.holdPlace(for: page.item) }
+            // Two videos to compare are both kept ready.
+            let next = state.keepsPlace && state.ids.count == 2 ? state.item(state.ids[1 - page.index]) : nil
+            state.media.show(page.item, in: page.mediaHost, next: next)
+        }
 
         func pageViewController(
             _ pager: UIPageViewController, viewControllerBefore controller: UIViewController
-        ) -> UIViewController? { (controller as? PageController).flatMap { page($0.index - 1) } }
+        ) -> UIViewController? {
+            guard let index = (controller as? PageController)?.index else { return nil }
+            return state.ids[..<index].lastIndex { !state.isHidden($0) }.flatMap(page)
+        }
 
         func pageViewController(
             _ pager: UIPageViewController, viewControllerAfter controller: UIViewController
-        ) -> UIViewController? { (controller as? PageController).flatMap { page($0.index + 1) } }
+        ) -> UIViewController? {
+            guard let index = (controller as? PageController)?.index else { return nil }
+            return state.ids[(index + 1)...].firstIndex { !state.isHidden($0) }.flatMap(page)
+        }
+
+        func pageViewController(_ pager: UIPageViewController, willTransitionTo pending: [UIViewController]) {
+            if let page = pending.first as? PageController { handOver(to: page) }
+        }
 
         func pageViewController(
             _ pager: UIPageViewController, didFinishAnimating finished: Bool,
@@ -204,6 +270,17 @@ struct Pager: UIViewControllerRepresentable {
             guard transitionCompleted, let page = pager.viewControllers?.first as? PageController else { return }
             state.index = page.index
             play(page)
+            // The pager still holds the page that was left. If that one is in the trash, it has to go.
+            if let old = previousViewControllers.first as? PageController, state.isHidden(old.item.id) {
+                DispatchQueue.main.async { [weak self, weak pager] in
+                    guard let self, let pager, pager.viewControllers?.first === page, !self.isTurning(pager) else { return }
+                    pager.setViewControllers([page], direction: .forward, animated: false)
+                }
+            }
+        }
+
+        private func isTurning(_ pager: UIPageViewController) -> Bool {
+            pager.view.subviews.contains { ($0 as? UIScrollView)?.isTracking == true }
         }
 
         // MARK: Drag down to close
@@ -254,6 +331,14 @@ private final class PageController: UIViewController {
     private var requests: [PHImageRequestID] = []
     private var bestWidth: CGFloat = 0
     private var isSharp = false
+    private let note = UIButton(configuration: .filled())
+    private var hasFailed = false
+
+    /// Which part of the picture is on screen.
+    var place: ZoomScrollView.Place? {
+        get { isZoomed ? zoom.place : nil }
+        set { zoom.show(newValue) }
+    }
 
     init(item: Item, index: Int) {
         self.item = item
@@ -264,7 +349,42 @@ private final class PageController: UIViewController {
 
     required init?(coder: NSCoder) { fatalError("Not used from a storyboard") }
 
-    override func loadView() { view = zoom }
+    override func loadView() {
+        view = UIView()
+        zoom.frame = view.bounds
+        zoom.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(zoom)
+        note.configuration?.cornerStyle = .capsule
+        note.configuration?.imagePadding = 8
+        note.configuration?.baseBackgroundColor = UIColor(white: 0, alpha: 0.75)
+        note.configuration?.baseForegroundColor = .white
+        note.isHidden = true
+        note.accessibilityIdentifier = "viewerNote"
+        note.addAction(UIAction { [weak self] _ in self?.tryAgain() }, for: .touchUpInside)
+        note.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(note)
+        NSLayoutConstraint.activate([
+            note.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            note.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+            note.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor, constant: -40),
+            note.heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
+        ])
+    }
+
+    /// A preview could pass for a blurry photo, so it says when there is more to come or something went wrong.
+    private func say(_ text: String?, canRetry: Bool = false) {
+        note.isHidden = text == nil
+        note.isUserInteractionEnabled = canRetry
+        note.configuration?.title = text
+        note.configuration?.image = canRetry ? UIImage(systemName: "arrow.clockwise") : nil
+    }
+
+    private func tryAgain() {
+        guard hasFailed else { return }
+        hasFailed = false
+        say(nil)
+        request(side: isSharp ? 4096 : 1800)
+    }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -290,7 +410,7 @@ private final class PageController: UIViewController {
         super.viewDidDisappear(animated)
         requests.forEach { PHImageManager.default().cancelImageRequest($0) }
         requests = []
-        zoom.setZoomScale(1, animated: false)
+        zoom.show(nil)
         if isSharp {
             isSharp = false
             bestWidth = 0
@@ -303,9 +423,20 @@ private final class PageController: UIViewController {
         options.isNetworkAccessAllowed = true
         requests.append(PHImageManager.default().requestImage(
             for: item.asset, targetSize: CGSize(width: side, height: side), contentMode: .aspectFit, options: options
-        ) { [weak self] image, _ in
+        ) { [weak self] image, info in
+            guard let self, info?[PHImageCancelledKey] as? Bool != true else { return }
+            let isDraft = info?[PHImageResultIsDegradedKey] as? Bool == true
+            // The player tells about a video.
+            if self.item.info.kind != .video {
+                self.hasFailed = !isDraft && image == nil
+                if self.hasFailed {
+                    self.say("Couldn't load the full photo. Try again", canRetry: true)
+                } else {
+                    self.say(isDraft && info?[PHImageResultIsInCloudKey] as? Bool == true ? "Loading the full photo from iCloud…" : nil)
+                }
+            }
             // A late small image must not replace a sharp one.
-            guard let self, let image, image.size.width * image.scale >= self.bestWidth else { return }
+            guard let image, image.size.width * image.scale >= self.bestWidth else { return }
             self.bestWidth = image.size.width * image.scale
             self.zoom.imageView.image = image
         })
@@ -313,7 +444,14 @@ private final class PageController: UIViewController {
 }
 
 private final class ZoomScrollView: UIScrollView, UIScrollViewDelegate {
+    /// How far it is zoomed in, and which point of the picture is in the middle, from 0 to 1.
+    struct Place {
+        let scale: CGFloat
+        let centre: CGPoint
+    }
+
     let imageView = UIImageView()
+    private var wanted: Place?
     var onTap: () -> Void = {}
     var onZoom: () -> Void = {}
     private let aspect: CGSize
@@ -353,6 +491,27 @@ private final class ZoomScrollView: UIScrollView, UIScrollViewDelegate {
         imageView.frame.origin = CGPoint(
             x: max(0, (bounds.width - imageView.frame.width) / 2),
             y: max(0, (bounds.height - imageView.frame.height) / 2))
+        if let wanted, bounds.width > 0 {
+            self.wanted = nil
+            zoomScale = wanted.scale
+            let size = imageView.frame.size
+            contentOffset = CGPoint(
+                x: max(0, min(size.width - bounds.width, wanted.centre.x * size.width - bounds.width / 2)),
+                y: max(0, min(size.height - bounds.height, wanted.centre.y * size.height - bounds.height / 2)))
+            onZoom()
+        }
+    }
+
+    var place: Place {
+        let frame = imageView.frame
+        return Place(scale: zoomScale, centre: CGPoint(
+            x: (bounds.midX - frame.minX) / max(1, frame.width), y: (bounds.midY - frame.minY) / max(1, frame.height)))
+    }
+
+    /// Nil shows all of it.
+    func show(_ place: Place?) {
+        wanted = place
+        if place == nil { setZoomScale(1, animated: false) } else { setNeedsLayout() }
     }
 
     func viewForZooming(in scrollView: UIScrollView) -> UIView? { imageView }
@@ -376,6 +535,7 @@ struct InfoView: View {
     let item: Item
     @State private var name: String?
     @State private var bytes: Int64?
+    @State private var frameRate: String?
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -386,7 +546,10 @@ struct InfoView: View {
                     if let time = item.time { row("Time", time) }
                     if let name { row("Name", name) }
                     row("Dimensions", "\(item.asset.pixelWidth) × \(item.asset.pixelHeight)")
-                    if item.info.kind == .video { row("Length", durationText(item.info.duration)) }
+                    if item.info.kind == .video {
+                        row("Length", durationText(item.info.duration))
+                        row("Frame rate", frameRate ?? "…")
+                    }
                     if let bytes { row("Size", "About \(sizeText(bytes))") }
                 }
                 .listRowBackground(Color.surface)
@@ -415,6 +578,12 @@ struct InfoView: View {
                 PHAssetResource.assetResources(for: asset).first { $0.type == .photo || $0.type == .video }?.originalFilename
             }.value
             bytes = await SizeIndex.shared.sizes(of: [asset])[item.id]
+        }
+        .task {
+            guard item.info.kind == .video else { return }
+            let rate = await VideoLibrary.frameRate(of: item.asset, allowDownload: true).flatMap(frameRateText)
+            let isSlow = item.asset.mediaSubtypes.contains(.videoHighFrameRate)
+            frameRate = rate.map { isSlow ? "\($0), slow motion" : $0 } ?? "Unknown"
         }
     }
 

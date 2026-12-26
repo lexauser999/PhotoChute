@@ -10,7 +10,7 @@ private func - (a: CGPoint, b: CGPoint) -> CGPoint { CGPoint(x: a.x - b.x, y: a.
 final class CardView: UIView {
     enum Role { case top, under, away }
 
-    let item: Item
+    private(set) var item: Item
     /// Videos and Live Photos play in here, on top of the still image.
     let mediaHost = UIView()
     var role: Role?
@@ -26,6 +26,8 @@ final class CardView: UIView {
     private var request: PHImageRequestID?
     private var hasRequested = false
     private var hasFull = false
+    /// The photo was edited. The old picture stays until the new one is complete.
+    private var isRefreshing = false
     private var isDiscarded = false
     private var pixels = CGSize.zero
     /// Made only when needed, since almost no card ever shows it.
@@ -98,6 +100,18 @@ final class CardView: UIView {
         load(pixels: pixels)
     }
 
+    /// The same photo after an edit, or with a new heart.
+    func update(_ new: Item) {
+        let isChanged = new.asset.modificationDate != item.asset.modificationDate
+        item = new
+        guard isChanged, hasRequested, new.info.kind != .video else { return }
+        if let request { PHImageManager.default().cancelImageRequest(request) }
+        isRefreshing = hasFull
+        hasFull = false
+        hasRequested = false
+        load(pixels: pixels)
+    }
+
     /// Asking PhotoKit and unpacking the image both take a few milliseconds, enough to miss a frame.
     private static let loader = DispatchQueue(label: "card-images", qos: .userInitiated)
     /// PhotoKit answers on the main thread, wherever it was asked. One queue keeps preview and full image in order.
@@ -136,7 +150,11 @@ final class CardView: UIView {
     }
 
     private func show(_ image: UIImage?, isDraft: Bool, isInCloud: Bool) {
-        guard !hasFull else { return }
+        guard !hasFull, !(isRefreshing && (isDraft || image == nil)) else { return }
+        if isRefreshing {
+            isRefreshing = false
+            hasBackdrop = false
+        }
         if let image {
             imageView.image = image
             fillBackdrop(from: image)
@@ -402,6 +420,7 @@ final class CardStageView: UIView, UIGestureRecognizerDelegate {
             addSubview(card)
             size(card)
         }
+        for item in wanted { cards[item.id]?.update(item) }
         for (index, item) in front.enumerated() {
             guard let card = cards[item.id] else { continue }
             let wasLeaving = card.isLeaving
@@ -460,6 +479,8 @@ final class CardStageView: UIView, UIGestureRecognizerDelegate {
     private var top: CardView? { front.first.flatMap { cards[$0.id] } }
     private var small: CGAffineTransform { CGAffineTransform(scaleX: 0.93, y: 0.93) }
     private var parkedX: CGFloat { -bounds.width - 24 }
+    /// The trash button, top right, seen from the middle.
+    private var trash: CGPoint { CGPoint(x: bounds.width * 0.38, y: -bounds.height / 2 - 60) }
 
     private func size(_ card: CardView) {
         guard bounds.width > 24, bounds.height > 0 else { return }
@@ -500,7 +521,7 @@ final class CardStageView: UIView, UIGestureRecognizerDelegate {
     }
 
     @objc private func stepped(_ link: CADisplayLink) {
-        FrameLog.shared.step(link, isDragging: mode != nil)
+        FrameLog.shared.step(link, isDragging: mode != nil, kind: front.first?.info.kind)
         guard mode == nil, CACurrentMediaTime() - lastMove > 0.6 else { return }
         link.invalidate()
         self.link = nil
@@ -665,8 +686,7 @@ final class CardStageView: UIView, UIGestureRecognizerDelegate {
             target = CGPoint(x: parkedX * 1.15, y: offset.y + max(-240, min(240, bend)))
             look = CGAffineTransform(rotationAngle: -10 * .pi / 180)
         } else {
-            // Shrinks into the trash button, top right.
-            target = CGPoint(x: bounds.width * 0.38, y: -bounds.height / 2 - 60)
+            target = trash
             look = CGAffineTransform(scaleX: 0.08, y: 0.08)
         }
         card.fly(
@@ -684,7 +704,8 @@ final class CardStageView: UIView, UIGestureRecognizerDelegate {
         }
         // The next card can be swiped now. Handing the movement over before anything else is worked out
         // means that the card never stands still at the moment of letting go.
-        show(Array(front.dropFirst()), previous: item)
+        // What went into the trash can't be swiped back to.
+        show(Array(front.dropFirst()), previous: isKept ? item : previous)
         CATransaction.flush()
         FrameLog.shared.countSwipe()
         onDecide(choice, item)
@@ -706,6 +727,38 @@ final class CardStageView: UIView, UIGestureRecognizerDelegate {
         CATransaction.flush()
         let before = (step ?? onBack)()
         // As many as the deck asks for, or the last one would be loaded all over again.
+        show([item] + front.prefix(4), previous: before)
+    }
+
+    /// Undo for the trash: the card comes back out of the button it went into.
+    func dropBack(_ item: Item, by step: () -> Item?) {
+        keepFast()
+        mode = nil
+        armed = nil
+        let card: CardView
+        if let known = cards[item.id] {
+            card = known
+        } else {
+            card = CardView(item: item)
+            card.isUserInteractionEnabled = false
+            cards[item.id] = card
+            addSubview(card)
+            size(card)
+            let isCalm = UIAccessibility.isReduceMotionEnabled
+            card.center = isCalm ? home : home + trash
+            card.transform = isCalm ? .identity : CGAffineTransform(scaleX: 0.08, y: 0.08)
+            card.alpha = isCalm ? 0 : 0.3
+        }
+        card.freeze()
+        card.role = .away
+        card.isLeaving = false
+        card.isHidden = false
+        card.showBadge(nil, progress: 0, isArmed: false)
+        card.restyle(.identity, duration: 0.35)
+        card.move(to: home, velocity: .zero, damping: 0.85, duration: 0.45)
+        Haptics.tick()
+        CATransaction.flush()
+        let before = step()
         show([item] + front.prefix(4), previous: before)
     }
 }

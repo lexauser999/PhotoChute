@@ -54,18 +54,21 @@ final class PhotoChuteUITests: XCTestCase {
         photo.swipeLeft(velocity: .fast)
         photo.swipeUp(velocity: .fast)
         expect(3, chute: 1)
-        // Looking back leaves the chute alone, and swiping up again keeps it there.
+        // What is in the trash has left the deck. Swiping goes past it in both directions.
         photo.swipeRight()
-        expect(2, chute: 1)
-        XCTAssertTrue(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'In trash'")).firstMatch.exists)
-        snapshot("2-deck-queued")
-        photo.swipeUp()
+        expect(1, chute: 1)
+        XCTAssertEqual(photo.label, first)
+        photo.swipeRight()
+        expect(1, chute: 1)
+        photo.swipeLeft()
         expect(3, chute: 1)
-        // Undo does take the last decision back. This one was only confirmed.
+        // Only undo brings it back.
         app.buttons["undo"].tap()
-        expect(2, chute: 1)
+        expect(1, chute: 1)
         app.buttons["undo"].tap()
+        snapshot("2-undo-trash", after: 0)
         expect(2, chute: 0)
+        XCTAssertEqual(photo.frame, frame, "The card came all the way back")
         photo.swipeUp()
         expect(3, chute: 1)
 
@@ -116,7 +119,7 @@ final class PhotoChuteUITests: XCTestCase {
         XCTAssertTrue(photo.waitForExistence(timeout: 10), app.debugDescription)
         let first = photo.label
         XCTAssertNotEqual(first, newest)
-        option("Start Over")
+        startOver(total)
         expect(1, chute: 0)
         app.buttons["keep"].tap()
         expect(2, chute: 0)
@@ -157,6 +160,15 @@ final class PhotoChuteUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Reverse Order"].waitForExistence(timeout: 10))
         snapshot("3-options")
         app.buttons["Start Over"].tap()
+        XCTAssertTrue(app.alerts.buttons["Cancel"].waitForExistence(timeout: 10))
+        app.alerts.buttons["Cancel"].tap()
+        expect(2, chute: 0)
+        // It can be taken back.
+        startOver(1)
+        expect(1, chute: 0)
+        app.buttons["toastUndo"].tap()
+        expect(2, chute: 0)
+        startOver(1)
         expect(1, chute: 0)
         XCTAssertFalse(app.buttons["resume"].exists)
 
@@ -171,9 +183,10 @@ final class PhotoChuteUITests: XCTestCase {
         option("Skip Kept Items")
 
         // A month reviewed to the end is marked on the overview.
-        option("Start Over")
+        startOver(1)
         expect(1, chute: 0)
         for _ in 0..<total { app.buttons["keep"].tap(); usleep(500_000) }
+        XCTAssertTrue(app.staticTexts["finishedSummary"].label.hasPrefix("\(total) kept"), app.staticTexts["finishedSummary"].label)
         app.buttons["closeDeck"].tap()
         XCTAssertTrue(monthRow.label.contains("Finished"), monthRow.label)
         snapshot("3-finished-month")
@@ -184,6 +197,16 @@ final class PhotoChuteUITests: XCTestCase {
         XCTAssertTrue(app.buttons[name].waitForExistence(timeout: 10), app.debugDescription)
         app.buttons[name].tap()
         sleep(1)
+    }
+
+    /// Asks first, and says how much would be forgotten.
+    private func startOver(_ count: Int) {
+        option("Start Over")
+        XCTAssertTrue(app.alerts.buttons["Start Over"].waitForExistence(timeout: 10), app.debugDescription)
+        let text = app.alerts.staticTexts.allElementsBoundByIndex.map(\.label).joined(separator: " ")
+        XCTAssertTrue(text.contains("\(count) item"), text)
+        snapshot("3-start-over")
+        app.alerts.buttons["Start Over"].tap()
     }
 
     func test3LibraryAndViewer() {
@@ -233,13 +256,38 @@ final class PhotoChuteUITests: XCTestCase {
         let before = app.descendants(matching: .any)["viewerDate"].firstMatch.label
         app.swipeLeft()
         sleep(1)
-        XCTAssertNotEqual(app.descendants(matching: .any)["viewerDate"].firstMatch.label, before)
+        let third = app.descendants(matching: .any)["viewerDate"].firstMatch.label
+        XCTAssertNotEqual(third, before)
+        // The one that went to the trash can't be paged back to.
+        app.swipeRight()
+        sleep(1)
+        XCTAssertTrue(app.descendants(matching: .any)["viewerDate"].firstMatch.label.contains("1 of"))
+        app.swipeLeft()
+        sleep(1)
+        XCTAssertEqual(app.descendants(matching: .any)["viewerDate"].firstMatch.label, third)
+        XCTAssertGreaterThan(app.cells.matching(identifier: "filmStripItem").count, 2)
+        snapshot("6-viewer-strip")
         app.buttons["closeViewer"].tap()
         expect(3, chute: 1)
         app.buttons["closeDeck"].tap()
         XCTAssertTrue(app.cells["gridItem"].firstMatch.waitForExistence(timeout: 10))
         sleep(1)
         snapshot("7-grid-marked")
+
+        // Opened on purpose, it is still there, and its red mark takes it out again.
+        app.cells.matching(identifier: "gridItem").element(boundBy: 1).tap()
+        expect(2, chute: 1)
+        let facts = app.descendants(matching: .any)["date"].firstMatch
+        XCTAssertTrue(facts.label.contains("In trash"), facts.label)
+        snapshot("7-in-trash")
+        facts.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 1)).withOffset(CGVector(dx: 35, dy: -11)).tap()
+        expect(2, chute: 0)
+        app.buttons["undo"].tap()
+        expect(2, chute: 1)
+        app.buttons["closeDeck"].tap()
+        // Looking at photos in the large view decides nothing about them.
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertFalse(monthRow.label.contains("2 reviewed"), monthRow.label)
 
         // Several at once.
         app.tabBars.buttons["Photos"].tap()
@@ -308,6 +356,14 @@ final class PhotoChuteUITests: XCTestCase {
         app.cells["gridItem"].firstMatch.tap()
         XCTAssertTrue(app.buttons["Pause"].waitForExistence(timeout: 20), app.debugDescription)
         snapshot("10-video", after: 2)
+        app.buttons["more"].tap()
+        XCTAssertTrue(app.buttons["Info"].waitForExistence(timeout: 10))
+        app.buttons["Info"].tap()
+        let rate = app.descendants(matching: .any).matching(NSPredicate(format: "label MATCHES 'Frame rate,? .*[0-9]+ fps.*'")).firstMatch
+        XCTAssertTrue(rate.waitForExistence(timeout: 20), app.debugDescription)
+        snapshot("10-frame-rate")
+        app.navigationBars["Info"].buttons["Close"].tap()
+        sleep(1)
         photo.tap()
         XCTAssertTrue(app.buttons["closeViewer"].waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertTrue(app.buttons["Pause"].waitForExistence(timeout: 20), app.debugDescription)
@@ -435,6 +491,15 @@ final class PhotoChuteUITests: XCTestCase {
         shrinks.tap()
         XCTAssertTrue(app.descendants(matching: .any)["shrinkDone"].firstMatch.waitForExistence(timeout: 10), app.debugDescription)
         snapshot("16-shrink-list")
+        // Both versions, at the same place in the video.
+        app.descendants(matching: .any)["shrinkDone"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["compare-Original"].waitForExistence(timeout: 10), app.debugDescription)
+        snapshot("16-compare", after: 2)
+        app.buttons["compare-Original"].tap()
+        snapshot("16-compare-original", after: 1)
+        XCTAssertTrue(app.buttons["compare-Original"].isSelected)
+        app.buttons["closeViewer"].tap()
+        sleep(1)
         app.buttons["closeShrinks"].tap()
         sleep(1)
         XCTAssertFalse(app.buttons["shrinks"].exists, "Nothing more to tell")
@@ -485,9 +550,23 @@ final class PhotoChuteUITests: XCTestCase {
         XCTAssertEqual(app.buttons["finishCompare"].label, "Keep 1, trash 2")
         app.buttons["finishCompare"].tap()
         XCTAssertTrue(app.buttons["toastUndo"].waitForExistence(timeout: 10), app.debugDescription)
-        XCTAssertEqual(number(in: chuteButton.label), 2)
         snapshot("17-similar-done", after: 0)
         app.buttons["toastUndo"].tap()
+        sleep(1)
+        // If there was another group, that one came up without going back to the list.
+        if app.buttons["closeCompare"].exists {
+            XCTAssertEqual(frames.count, 3, "Undo returns to the group")
+            app.buttons["frame"].firstMatch.tap()
+            app.buttons["keepThis"].tap()
+            app.buttons["finishCompare"].tap()
+            sleep(1)
+            snapshot("17-next-group")
+            app.buttons["closeCompare"].tap()
+            sleep(6)
+            XCTAssertEqual(number(in: chuteButton.label), 2)
+            XCTAssertFalse(group.exists)
+            return
+        }
         XCTAssertTrue(group.waitForExistence(timeout: 10))
         sleep(1)
         XCTAssertLessThan(number(in: chuteButton.label), 1)
@@ -543,6 +622,16 @@ final class PhotoChuteUITests: XCTestCase {
         XCTAssertFalse(springboard.alerts.firstMatch.exists, "Adding to an album should not ask")
         app.buttons["closeAlbums"].tap()
         sleep(1)
+        // The trash says so before something is deleted that belongs to an album.
+        app.buttons["queue"].tap()
+        expect(3, chute: 1)
+        chuteButton.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["albumWarning"].waitForExistence(timeout: 10), app.debugDescription)
+        snapshot("18-album-warning")
+        app.navigationBars["Trash"].buttons["Close"].tap()
+        sleep(1)
+        app.buttons["undo"].tap()
+        expect(2, chute: 0)
         app.buttons["closeDeck"].tap()
         app.tabBars.buttons["Albums"].tap()
         app.swipeUp()

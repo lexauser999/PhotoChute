@@ -103,6 +103,60 @@ final class ReviewStateTests: XCTestCase {
         XCTAssertEqual(store.load().state, state)
     }
 
+    /// Undoing a compression by putting the original back and deleting the copy, in any order.
+    func testAnOriginalWithoutItsCopyIsTheLastVersion() {
+        var state = ReviewState()
+        state.setQueued(true, ["movie", "old", "photo"])
+        state.addSmaller("movie", before: 1000, after: 300, copy: "small")
+        state.addSmaller("old", before: 10, after: 3)
+        var library: Set = ["movie", "old", "photo", "small", "found"]
+        func last() -> [String] { state.lastVersions(among: state.chute, exists: library.contains) }
+        XCTAssertEqual(last(), ["old"], "Nobody knows where that copy is")
+        state.setCopy("found", of: "old")
+        XCTAssertEqual(last(), [])
+        // The copy is about to go as well.
+        state.setQueued(true, "small")
+        XCTAssertEqual(last(), ["movie"])
+        state.setQueued(false, "small")
+        // The copy is gone. The original counts as an ordinary item from then on.
+        library.remove("small")
+        XCTAssertEqual(last(), ["movie"])
+        state.forget(["small"])
+        XCTAssertFalse(state.hasSmallerCopy("movie"))
+        XCTAssertEqual(last(), ["movie"])
+        XCTAssertEqual(state.waiting.count, 1)
+        XCTAssertEqual(state.savedBytes, 0)
+        state.markDeleted(["movie"], sizes: ["movie": 1000])
+        XCTAssertEqual(state.deletedBytes, 1000)
+        XCTAssertEqual(state.shrunkCount, 0)
+        // Both together: nothing was saved, everything was deleted.
+        state.markDeleted(["old", "found"], sizes: ["old": 10, "found": 3])
+        XCTAssertEqual(state.deletedBytes, 1013)
+        XCTAssertEqual(state.savedBytes, 0)
+    }
+
+    func testTidyingUpAfterAnotherApp() {
+        var state = ReviewState()
+        state.setQueued(true, ["gone", "here"])
+        state.setReviewed(true, ["kept", "lost", "frame"])
+        state.setPicked(["frame"], in: "burst")
+        state.addSmaller("gone", before: 100, after: 40, copy: "kept")
+        state.setNotSimilar(["kept", "lost", "here"])
+        state.setNotSimilar(["kept", "lost"])
+        let library: Set = ["here", "kept"]
+        XCTAssertTrue(state.tidy(exists: library.contains))
+        XCTAssertEqual(state.chute, ["here"])
+        XCTAssertEqual(state.reviewed, ["kept", "frame"], "Hidden frames of a burst aren't listed, but exist")
+        XCTAssertEqual(state.savedBytes, 60)
+        XCTAssertEqual(state.notSimilar, [["kept", "lost", "here"]])
+        XCTAssertFalse(state.tidy(exists: library.contains), "Nothing left to do")
+        // A library that is still being restored looks almost empty.
+        state.setReviewed(true, (0..<500).map { "k\($0)" })
+        let before = state
+        XCTAssertFalse(state.tidy(exists: library.contains))
+        XCTAssertEqual(state, before)
+    }
+
     func testForgettingWhatWasDeletedElsewhere() {
         var state = ReviewState()
         state.setQueued(true, "a")
@@ -167,17 +221,17 @@ final class DeckTests: XCTestCase {
 
     func testForwardAndBack() {
         var deck = deck("a", "b")
-        XCTAssertNil(deck.goBack())
+        XCTAssertNil(deck.goBack(isQueued: isQueued))
         deck.advance(wasQueued: false, isSkipped: isQueued)
         XCTAssertEqual(deck.current, "b")
-        XCTAssertEqual(deck.previous, "a")
+        XCTAssertEqual(deck.previous(isQueued: isQueued), "a")
         deck.advance(wasQueued: false, isSkipped: isQueued)
         deck.advance(wasQueued: false, isSkipped: isQueued)
         XCTAssertNil(deck.current)
         XCTAssertEqual(deck.upcoming(5, isSkipped: isQueued), [])
-        XCTAssertEqual(deck.goBack(), "b")
-        XCTAssertEqual(deck.goBack(), "a")
-        XCTAssertNil(deck.goBack())
+        XCTAssertEqual(deck.goBack(isQueued: isQueued), "b")
+        XCTAssertEqual(deck.goBack(isQueued: isQueued), "a")
+        XCTAssertNil(deck.goBack(isQueued: isQueued))
     }
 
     func testUndoTakesBackTheLastDecision() {
@@ -188,13 +242,13 @@ final class DeckTests: XCTestCase {
         deck.advance(wasQueued: false, isSkipped: isQueued)
         XCTAssertEqual(deck.current, "c")
         // Looking back changes nothing that undo would take back.
-        deck.goBack()
-        deck.goBack()
+        deck.goBack(isQueued: isQueued)
+        deck.goBack(isQueued: isQueued)
         XCTAssertEqual(deck.current, "a")
-        XCTAssertEqual(deck.undo()?.id, "b")
+        XCTAssertEqual(deck.undo()?.place, "b")
         XCTAssertEqual(deck.current, "b")
         queued = []
-        XCTAssertEqual(deck.undo()?.id, "a")
+        XCTAssertEqual(deck.undo()?.place, "a")
         XCTAssertEqual(deck.current, "a")
         XCTAssertFalse(deck.hasMoved)
         // Also after going somewhere else.
@@ -232,7 +286,7 @@ final class DeckTests: XCTestCase {
         deck.advance(wasQueued: false, isSkipped: isQueued)
         deck.advance(wasQueued: false, isSkipped: isQueued)
         deck.keepOnly({ $0 != "b" }, isSkipped: isQueued)
-        XCTAssertEqual(deck.undo()?.id, "a")
+        XCTAssertEqual(deck.undo()?.place, "a")
         XCTAssertNil(deck.undo())
     }
 
@@ -243,8 +297,8 @@ final class DeckTests: XCTestCase {
         XCTAssertEqual(deck.upcoming(5, isSkipped: isQueued), ["b", "e"])
         deck.advance(wasQueued: false, isSkipped: isQueued)
         XCTAssertEqual(deck.current, "e")
-        XCTAssertEqual(deck.goBack(), "b", "Back is what was last seen, not a skipped item")
-        XCTAssertEqual(deck.previous, "a")
+        XCTAssertEqual(deck.goBack(isQueued: isQueued), "b", "Back is what was last seen, not a skipped item")
+        XCTAssertNil(deck.previous(isQueued: isQueued), "What is in the trash can't be swiped back to")
     }
 
     func testAllQueuedStartsAtTheEnd() {
@@ -258,14 +312,132 @@ final class DeckTests: XCTestCase {
         var deck = deck("a", "b", "c", "d")
         deck.advance(wasQueued: false, isSkipped: isQueued)
         XCTAssertTrue(deck.jump(to: "b"))
-        XCTAssertEqual(deck.previous, "a")
+        XCTAssertEqual(deck.previous(isQueued: isQueued), "a")
         XCTAssertTrue(deck.hasMoved, "Going to the current item changes nothing")
         XCTAssertTrue(deck.jump(to: "c"), "A queued item can be opened on purpose")
         XCTAssertEqual(deck.current, "c")
-        XCTAssertEqual(deck.previous, "b")
+        XCTAssertEqual(deck.previous(isQueued: isQueued), "b")
         XCTAssertFalse(deck.jump(to: "unknown"))
         XCTAssertTrue(deck.jump(to: "a"))
-        XCTAssertNil(deck.previous)
+        XCTAssertNil(deck.previous(isQueued: isQueued))
+    }
+
+    func testTrashedItemsCannotBeSwipedBackTo() {
+        var deck = deck("a", "b", "c", "d", "e")
+        deck.advance(wasQueued: false, isSkipped: isQueued)
+        for id in ["b", "c"] {
+            queued.insert(id)
+            deck.advance(wasQueued: false, isQueued: true, isSkipped: isQueued)
+        }
+        XCTAssertEqual(deck.last, "c")
+        XCTAssertEqual(deck.previous(isQueued: isQueued), "a")
+        XCTAssertEqual(deck.goBack(isQueued: isQueued), "a")
+        // Forward again goes past them, and undo still returns to the one trashed last.
+        deck.advance(wasQueued: false, isSkipped: isQueued)
+        XCTAssertEqual(deck.current, "d")
+        XCTAssertEqual(deck.undo()?.place, "a")
+        XCTAssertTrue(deck.actions.last!.isTrashing)
+        XCTAssertEqual(deck.undo()?.place, "c")
+        XCTAssertEqual(deck.current, "c")
+        queued.remove("c")
+        XCTAssertEqual(deck.previous(isQueued: isQueued), "a")
+        // After a jump as well.
+        deck.jump(to: "d")
+        queued = ["a", "b", "c"]
+        XCTAssertNil(deck.previous(isQueued: isQueued))
+        XCTAssertNil(deck.goBack(isQueued: isQueued))
+        XCTAssertEqual(deck.current, "d")
+    }
+
+    /// Skipping, looking back, undo and deciding elsewhere, in every mixture. Whatever happens,
+    /// nothing in the trash is behind the current item, and undoing everything restores the start.
+    func testAnyMixtureCanBeUndone() {
+        var random = SeededGenerator(seed: 7)
+        for round in 0..<300 {
+            let ids = (0..<12).map { "i\($0)" }
+            var state = ReviewState()
+            state.setQueued(true, "i3")
+            state.setReviewed(true, ["i5", "i6"])
+            state.setPicked(["x"], in: "i7")
+            let start = state
+            let skipsKept = round % 2 == 0
+            func skip(_ id: String) -> Bool { state.isQueued(id) || (skipsKept && state.isDone(id)) }
+            func change(_ id: String, _ isQueued: Bool) -> Deck.Change {
+                let change = Deck.Change(
+                    id: id, wasQueued: state.isQueued(id), wasReviewed: state.reviewed.contains(id), isQueued: isQueued)
+                state.setQueued(isQueued, id)
+                state.setReviewed(!isQueued, [id])
+                return change
+            }
+            var deck = Deck(scope: .all, ids: ids, isSkipped: skip)
+            for _ in 0..<30 {
+                switch Int.random(in: 0..<7, using: &random) {
+                case 0, 1, 2:
+                    guard let current = deck.current else { continue }
+                    let action = Deck.Action(place: current, changes: [change(current, Bool.random(using: &random))])
+                    deck.advance(action, isSkipped: skip)
+                case 3: deck.goBack(isQueued: state.isQueued)
+                case 4:
+                    let some = ids.shuffled(using: &random).prefix(3)
+                    let picks = [Deck.Pick(burst: "i7", was: state.pickedFrames["i7"])]
+                    deck.note(Deck.Action(place: nil, changes: some.map { change($0, true) }, picks: picks))
+                    state.setPicked(["y"], in: "i7")
+                case 5: if let action = deck.undo() { state.restore(action) }
+                default: deck.jump(to: ids.randomElement(using: &random)!)
+                }
+                if let previous = deck.previous(isQueued: state.isQueued) { XCTAssertFalse(state.isQueued(previous)) }
+                XCTAssertFalse(deck.upcoming(4, isSkipped: skip).dropFirst().contains(where: skip))
+            }
+            while let action = deck.undo() { state.restore(action) }
+            XCTAssertEqual(Set(state.chute), Set(start.chute))
+            XCTAssertEqual(state.reviewed, start.reviewed)
+            XCTAssertEqual(state.pickedFrames, start.pickedFrames)
+        }
+    }
+
+    func testUndoingAGroup() {
+        var state = ReviewState()
+        state.setReviewed(true, ["b"])
+        var deck = deck("a", "b", "c")
+        deck.advance(wasQueued: false, isSkipped: isQueued)
+        deck.note(Deck.Action(place: nil, changes: [
+            Deck.Change(id: "b", wasQueued: false, wasReviewed: true, isQueued: true),
+            Deck.Change(id: "x", wasQueued: false, isQueued: true),
+        ]))
+        state.setQueued(true, ["b", "x"])
+        let place = deck.current
+        let action = deck.undo()
+        XCTAssertEqual(deck.current, place, "Something decided elsewhere doesn't move the deck")
+        state.restore(action!)
+        XCTAssertEqual(state.chute, [])
+        XCTAssertEqual(state.reviewed, ["b"])
+        // The same can be taken back from a message. Undo doesn't do it again then.
+        deck.note(action!)
+        XCTAssertNil(deck.take(["b"]))
+        XCTAssertEqual(deck.take(["x", "b"]), action)
+        XCTAssertEqual(deck.undo()?.place, "a")
+    }
+
+    func testReversingAndSkippingKeepWhatCanBeUndone() {
+        var deck = deck("a", "b", "c", "d")
+        deck.advance(wasQueued: false, isSkipped: isQueued)
+        deck.advance(wasQueued: false, isSkipped: isQueued)
+        var kept: Set = ["a", "b"]
+        deck.reverse(isDone: kept.contains, isSkipped: isQueued)
+        XCTAssertEqual(deck.current, "d", "The other end, not back over what was just kept")
+        XCTAssertTrue(deck.isReversed)
+        XCTAssertEqual(deck.undo()?.place, "b")
+        XCTAssertEqual(deck.current, "b")
+        kept = ["b", "a"]
+        deck.pass(isSkipped: kept.contains)
+        XCTAssertNil(deck.current)
+        XCTAssertEqual(deck.undo()?.place, "a")
+        deck.pass(isSkipped: { _ in false })
+        XCTAssertEqual(deck.current, "a")
+        deck.restart(isSkipped: isQueued)
+        XCTAssertEqual(deck.current, "d")
+        deck.reverse(isDone: { _ in true }, isSkipped: isQueued)
+        XCTAssertEqual(deck.current, "a", "All done, so it starts again")
     }
 
     func testDeletedPhotosDisappear() {
@@ -275,7 +447,7 @@ final class DeckTests: XCTestCase {
         deck.advance(wasQueued: false, isSkipped: isQueued)
         deck.keepOnly({ $0 != "b" }, isSkipped: isQueued)
         XCTAssertEqual(deck.current, "c")
-        XCTAssertEqual(deck.previous, "a")
+        XCTAssertEqual(deck.previous(isQueued: isQueued), "a")
         deck.keepOnly({ $0 != "c" }, isSkipped: isQueued)
         XCTAssertEqual(deck.ids, ["a", "d", "e"])
         XCTAssertEqual(deck.current, "e")
@@ -498,5 +670,33 @@ final class SimilarTests: XCTestCase {
             Similar.best(of: [("a", quality(100, faces: 0.2)), ("b", quality(40))]), "a", "Faces only count if all have one")
         XCTAssertNil(Similar.best(of: [("a", quality(0)), ("b", quality(0))]))
         XCTAssertNil(Similar.best(of: [("a", quality(5))]))
+        // A crisp background doesn't make up for a blurred face.
+        let blurred = Similar.Quality(sharpness: 100, faceSharpness: 10)
+        let crisp = Similar.Quality(sharpness: 60, faceSharpness: 90)
+        XCTAssertEqual(Similar.best(of: [("a", blurred), ("b", crisp)]), "b")
+        XCTAssertEqual(Similar.best(of: [("a", blurred), ("b", quality(20))]), "a", "Only if it is known for all of them")
+    }
+}
+
+final class FrameRateTests: XCTestCase {
+    func testText() {
+        XCTAssertEqual(frameRateText(29.97), "30 fps")
+        XCTAssertEqual(frameRateText(59.94), "60 fps")
+        XCTAssertEqual(frameRateText(23.976), "24 fps")
+        XCTAssertEqual(frameRateText(239.7), "240 fps")
+        for rate in [0, -1, .nan, Double.infinity] { XCTAssertNil(frameRateText(rate)) }
+    }
+}
+
+/// The same numbers in every run.
+struct SeededGenerator: RandomNumberGenerator {
+    private var state: UInt64
+    init(seed: UInt64) { state = seed }
+    mutating func next() -> UInt64 {
+        state &+= 0x9E3779B97F4A7C15
+        var value = state
+        value = (value ^ (value >> 30)) &* 0xBF58476D1CE4E5B9
+        value = (value ^ (value >> 27)) &* 0x94D049BB133111EB
+        return value ^ (value >> 31)
     }
 }

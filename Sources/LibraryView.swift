@@ -207,6 +207,13 @@ struct ScopeGrid: View {
                           systemImage: "arrow.down.right.and.arrow.up.left")
                 }
             }
+            let live = chosen(items).filter { $0.info.kind == .livePhoto }
+            if !live.isEmpty {
+                Button { sheet = .shrink(live) } label: {
+                    Label(live.count == 1 ? "Keep Only the Photo" : "Keep Only the Photo of \(live.count.formatted())",
+                          systemImage: "livephoto.slash")
+                }
+            }
             Button { selected = Set(items.map(\.id)) } label: { Label("Select All", systemImage: "checklist") }
         } label: { Image(systemName: "ellipsis").frame(width: 44, height: 44).contentShape(Rectangle()) }
             .accessibilityLabel("More")
@@ -216,8 +223,8 @@ struct ScopeGrid: View {
     private func trash(_ items: [Item]) {
         let moved = model.setQueued(true, for: items)
         endOrStart()
-        guard !moved.isEmpty else { return }
-        toast = Toast("\(itemCount(moved.count)) moved to the trash") { model.takeBack(moved) }
+        guard !moved.changes.isEmpty else { return }
+        toast = Toast("\(itemCount(moved.changes.count)) moved to the trash") { model.takeBack(moved) }
     }
 }
 

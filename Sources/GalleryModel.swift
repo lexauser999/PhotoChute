@@ -94,11 +94,21 @@ final class GalleryModel: NSObject, ObservableObject {
     private var saveTask: Task<Void, Never>?
     private var reviewedTask: Task<Void, Never>?
     private var albumTask: Task<Void, Never>?
+    /// The first open item of the deck, as long as nothing before it can have changed.
+    private var knownOpen: (deck: UUID, reopened: Int, index: Int?)?
+    /// Went to the trash by itself while it was on screen, because its smaller copy was finished.
+    private var trashedOnScreen: String?
+    private var hasTidied = false
+    private var hasWarnedAboutSaving = false
 
     override init() {
         super.init()
         shrinks.model = self
         similar.model = self
+        // On This Day is another one after midnight.
+        NotificationCenter.default.addObserver(forName: .NSCalendarDayChanged, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.reloadSoon() }
+        }
     }
 
     // MARK: Reading
@@ -136,14 +146,21 @@ final class GalleryModel: NSObject, ObservableObject {
         }
     }
 
-    /// The month someone was last busy with, or else the newest one that was started.
-    func startedMonth(in months: [MonthSummary]) -> MonthSummary? {
-        let last = UserDefaults.standard.string(forKey: "lastMonth")
-        return months.first { $0.month.key == last && $0.isStarted } ?? months.first(where: \.isStarted)
+    private static let openedKey = "openedMonths"
+    /// Months someone went through on purpose, the latest first. Random also touches others.
+    private var openedMonths: [String] {
+        let defaults = UserDefaults.standard
+        return defaults.stringArray(forKey: Self.openedKey) ?? defaults.string(forKey: "lastMonth").map { [$0] } ?? []
     }
 
-    /// The next older month.
-    func month(after month: Month) -> Month? { contents.months.keys.filter { $0 < month }.max() }
+    /// The month to go on with.
+    func startedMonth(in months: [MonthSummary]) -> MonthSummary? {
+        let started = Dictionary(months.filter(\.isStarted).map { ($0.month.key, $0) }, uniquingKeysWith: { first, _ in first })
+        return openedMonths.lazy.compactMap { started[$0] }.first
+    }
+
+    /// The next older month that isn't finished.
+    func month(after month: Month) -> Month? { months.first { $0.month < month && !$0.isFinished }?.month }
 
     func items(in scope: Scope) -> [Item] {
         switch scope {
@@ -207,7 +224,7 @@ final class GalleryModel: NSObject, ObservableObject {
             await load(await PhotoLibrary.fetch())
         }
         phase = .ready
-        shrinks.restore()
+        await shrinks.restore()
         if loaded.recovered {
             Presenter.alert("Your saved progress couldn't be read, so the review starts from the beginning. No photos were deleted.")
         }
@@ -243,36 +260,55 @@ final class GalleryModel: NSObject, ObservableObject {
 
     /// The first item nobody has decided yet, if that isn't where the deck is now.
     var resumePoint: (id: String, number: Int)? {
-        guard let deck, let index = deck.resumePoint(isDone: state.isDone) else { return nil }
+        guard let deck, let index = deck.resumePoint(firstOpen: firstOpen(in: deck)) else { return nil }
         return (deck.ids[index], index + 1)
     }
 
-    /// Also forgets what was kept in here. The trash stays as it is.
-    func startOver() {
-        guard let deck else { return }
-        state.setReviewed(false, deck.ids)
-        saveReviewed()
-        restart(deck, isReversed: deck.isReversed)
+    /// Asked for on every swipe, so it doesn't start from the beginning each time.
+    private func firstOpen(in deck: Deck) -> Int? {
+        var start: Int? = 0
+        if let knownOpen, knownOpen.deck == deck.version, knownOpen.reopened == state.reopened.value { start = knownOpen.index }
+        let index = start.flatMap { deck.firstOpen(from: $0, isDone: state.isDone) }
+        knownOpen = (deck.version, state.reopened.value, index)
+        return index
     }
 
-    func reverseDeck() {
-        if let deck { restart(deck, isReversed: !deck.isReversed) }
+    /// The item to swipe back to. Never one in the trash.
+    var previous: Item? { item(deck?.previous(isQueued: state.isQueued)) }
+
+    /// How many items of the deck starting over would forget.
+    var keptInDeck: Int { deck?.ids.filter { state.reviewed.contains($0) && !state.isQueued($0) }.count ?? 0 }
+
+    /// Forgets what was kept in here and goes to the start. The trash stays as it is.
+    func startOver() -> Deck.Action? {
+        guard let deck else { return nil }
+        let action = Deck.Action(place: deck.current, changes: deck.ids.filter(state.reviewed.contains).map {
+            Deck.Change(id: $0, wasQueued: state.isQueued($0), wasReviewed: true, isQueued: state.isQueued($0))
+        })
+        if !action.changes.isEmpty {
+            state.setReviewed(false, action.changes.map(\.id))
+            self.deck?.note(action)
+            saveReviewed()
+        }
+        self.deck?.restart(isSkipped: isSkipped)
+        return action.changes.isEmpty ? nil : action
     }
 
-    /// The same items again, also in a random mix.
-    private func restart(_ deck: Deck, isReversed: Bool) {
-        review(deck.scope, ids: deck.isReversed ? deck.ids.reversed() : deck.ids, isReversed: isReversed)
-    }
+    func reverseDeck() { deck?.reverse(isDone: state.isDone, isSkipped: isSkipped) }
 
     /// Turning it on moves on from an item that was already kept.
     func setSkipsKept(_ isOn: Bool) {
         skipsKept = isOn
-        if isOn, let deck, let current = deck.current, state.isDone(current) {
-            restart(deck, isReversed: deck.isReversed)
-        }
+        if isOn, let deck { self.deck?.pass(isSkipped: skip(in: deck.scope, isChosen: false)) }
     }
 
     func jump(to id: String) { deck?.jump(to: id) }
+
+    /// Carries on from an item that was just put in the trash.
+    func moveOn(from id: String) {
+        deck?.jump(to: id)
+        deck?.pass(isSkipped: isSkipped)
+    }
 
     /// The current item of the deck and the next few.
     func upcoming() -> [Item] {
@@ -280,7 +316,7 @@ final class GalleryModel: NSObject, ObservableObject {
     }
 
     func closeDeck() {
-        if let deck, let id = deck.current ?? deck.previous { lastExit = DeckExit(scope: deck.scope, id: id) }
+        if let deck, let id = deck.current ?? deck.last { lastExit = DeckExit(scope: deck.scope, id: id) }
         deck = nil
         feed.isPaused = false
     }
@@ -309,85 +345,160 @@ final class GalleryModel: NSObject, ObservableObject {
     /// Queues or keeps the current item, remembers how to undo that, and moves on.
     private func decide(_ isQueued: Bool, _ item: Item) {
         guard let deck else { return }
-        let wasQueued = state.isQueued(item.id)
-        let wasReviewed = state.reviewed.contains(item.id)
-        if isQueued, let burst = item.asset.burstIdentifier, item.info.isBurst { state.setPicked(nil, in: burst) }
-        setQueued(isQueued, item)
-        if !isQueued { state.setReviewed(true, [item.id]) }
-        saveReviewed()
-        if case .month(let month) = deck.scope { UserDefaults.standard.set(month.key, forKey: "lastMonth") }
-        self.deck?.advance(wasQueued: wasQueued, wasReviewed: wasReviewed, isQueued: isQueued, isSkipped: isSkipped)
+        // Its smaller copy was finished a moment ago. Going on to the next one doesn't mean wanting both.
+        let isPassed = !isQueued && trashedOnScreen == item.id && state.isQueued(item.id)
+        var action = isPassed ? Deck.Action(place: nil, changes: []) : apply(isQueued, [item])
+        action.place = item.id
+        trashedOnScreen = nil
+        if case .month(let month) = deck.scope, openedMonths.first != month.key {
+            let others = openedMonths.filter { $0 != month.key }
+            UserDefaults.standard.set([month.key] + others.prefix(20), forKey: Self.openedKey)
+        }
+        self.deck?.advance(action, isSkipped: isSkipped)
     }
 
-    /// Items that were passed one by one in the large view count as seen.
-    func markSeen(_ ids: Set<String>) {
-        let new = ids.filter { !state.isDone($0) }
-        guard !new.isEmpty else { return }
-        state.setReviewed(true, new)
+    /// Makes one decision about these items and says how everything was before.
+    private func apply(_ isQueued: Bool, _ items: [Item], asKept: Bool = true) -> Deck.Action {
+        var action = Deck.Action(place: nil, changes: items.map {
+            Deck.Change(id: $0.id, wasQueued: state.isQueued($0.id), wasReviewed: state.reviewed.contains($0.id), isQueued: isQueued)
+        })
+        let ids = items.map(\.id)
+        var new = state
+        if isQueued {
+            // The whole burst goes, whatever was chosen from it before.
+            for burst in items.filter(\.info.isBurst).compactMap(\.asset.burstIdentifier) where new.pickedFrames[burst] != nil {
+                action.picks.append(Deck.Pick(burst: burst, was: new.pickedFrames[burst]))
+                new.setPicked(nil, in: burst)
+            }
+        }
+        new.setQueued(isQueued, ids)
+        if !isQueued, asKept { new.setReviewed(true, ids) }
+        let known = state
+        state = new
+        if isQueued {
+            chute += items.filter { !known.isQueued($0.id) }
+        } else {
+            let gone = Set(ids)
+            chute.removeAll { gone.contains($0.id) }
+        }
+        lastDeleted = 0
         saveReviewed()
+        return action
     }
 
     /// Steps back to look. The chute stays as it is. Returns the item before that one.
     func goBack() -> Item? {
-        deck?.goBack()
-        return item(deck?.previous)
+        deck?.goBack(isQueued: state.isQueued)
+        return previous
     }
 
-    /// Takes back the last decision and returns to its item.
-    func undo() -> Item? {
-        guard let last = deck?.actions.last, !submitted.contains(last.id), let action = deck?.undo() else { return nil }
-        // The trash may have changed since, for instance because a smaller copy was finished. That stays.
-        if let item = item(action.id), state.isQueued(action.id) == action.isQueued { setQueued(action.wasQueued, item) }
-        state.setReviewed(action.wasReviewed, [action.id])
+    /// Takes back the last decision, wherever it was made, and returns to its item.
+    func undo() -> Deck.Action? {
+        guard let last = deck?.actions.last, !last.changes.contains(where: { submitted.contains($0.id) }),
+              let action = deck?.undo() else { return nil }
+        restore(action)
+        return action
+    }
+
+    /// The same from a message, which can also appear where there is no deck.
+    func takeBack(_ action: Deck.Action) {
+        guard !action.changes.contains(where: { submitted.contains($0.id) }) else { return }
+        _ = deck?.take(action.changes.map(\.id))
+        restore(action)
+        if let place = action.place { jump(to: place) }
+    }
+
+    private func restore(_ action: Deck.Action) {
+        state.restore(action)
+        lastDeleted = 0
+        showChute()
         saveReviewed()
-        return item(deck?.previous)
+    }
+
+    /// Reads the trash from the state again. Single frames of a burst may have to be fetched first.
+    private func showChute() {
+        chute = state.chute.compactMap { item($0) }
+        let missing = state.chute.filter { item($0) == nil }
+        guard !missing.isEmpty else { return }
+        Task {
+            for item in await PhotoLibrary.items(missing) { frames[item.id] = item }
+            chute = state.chute.compactMap { item($0) }
+        }
     }
 
     /// Changes the chute from outside the swiping. An open deck moves on if its current item was queued.
-    /// Returns what really changed, so that it can be taken back.
+    /// Returns what really changed, so that it can be taken back. Something put back counts as kept,
+    /// because someone looked at it. That isn't so for all of them at once.
     @discardableResult
-    func setQueued(_ isQueued: Bool, for items: [Item]) -> [String] {
+    func setQueued(_ isQueued: Bool, for items: [Item], asKept: Bool = true) -> Deck.Action {
         var changed: [Item] = []
         var refused = 0
         for item in items where !submitted.contains(item.id) && state.isQueued(item.id) != isQueued {
             // One item that iOS protects must not stop the others.
             if isQueued, !item.asset.canPerform(.delete) { refused += 1 } else { changed.append(item) }
         }
-        for item in changed {
-            if isQueued, deck?.current == item.id {
-                decide(true, item)
-            } else {
-                setQueued(isQueued, item)
-                if !isQueued { state.setReviewed(true, [item.id]) }
-            }
-        }
-        saveReviewed()
         if refused > 0 {
             Presenter.alert(refused == 1 && items.count == 1
                 ? "iOS doesn't allow this item to be deleted." : "iOS doesn't allow deleting \(itemCount(refused)). The rest was moved.")
         }
-        return changed.map(\.id)
+        guard !changed.isEmpty else { return Deck.Action(place: nil, changes: []) }
+        return record(apply(isQueued, changed, asKept: asKept))
     }
 
-    /// Takes back moving several items to the trash. They count as undecided again.
-    func takeBack(_ ids: [String]) {
-        for item in ids.compactMap({ item($0) }) where !submitted.contains(item.id) { setQueued(false, item) }
+    /// Lets Undo know. The deck moves on if its item is in the trash now.
+    private func record(_ action: Deck.Action) -> Deck.Action {
+        var action = action
+        if let current = deck?.current, action.changes.contains(where: { $0.id == current && $0.isQueued }) {
+            action.place = current
+            deck?.advance(action, isSkipped: isSkipped)
+        } else {
+            deck?.note(action)
+        }
+        return action
+    }
+
+    /// Keeps some of a group and puts the others in the trash, as one decision.
+    func sort(_ items: [Item], keeping kept: Set<String>) -> Deck.Action {
+        let items = items.filter { !submitted.contains($0.id) }
+        var action = apply(true, items.filter { !kept.contains($0.id) && $0.asset.canPerform(.delete) })
+        action.changes += apply(false, items.filter { kept.contains($0.id) }).changes
+        return record(action)
     }
 
     // MARK: Smaller copies
 
-    func hasSmallerCopy(_ id: String) -> Bool { state.smaller[id] != nil }
+    func hasSmallerCopy(_ id: String) -> Bool { state.hasSmallerCopy(id) }
 
     /// After a smaller copy was saved. Whoever is looking at the original stays there.
     /// Returns whether the original is in the trash now.
-    func addSmaller(_ id: String, before: Int64, after: Int64, copy: String?) -> Bool {
-        state.addSmaller(id, before: before, after: after)
+    func addSmaller(_ id: String, before: Int64, after: Int64, copy: String?) async -> Bool {
+        var new = state
+        new.addSmaller(id, before: before, after: after, copy: copy)
         // The copy isn't new to anyone, so it doesn't have to be decided again.
-        if let copy { state.setReviewed(true, [copy]) }
-        if let item = item(id), item.asset.canPerform(.delete) { setQueued(true, item) }
+        if let copy { new.setReviewed(true, [copy]) }
+        if let item = item(id), item.asset.canPerform(.delete), !new.isQueued(id) {
+            new.setQueued(true, id)
+            chute.append(item)
+            lastDeleted = 0
+            if deck?.current == id { trashedOnScreen = id }
+        }
+        state = new
         // The app may be in the background and closed at any moment.
-        saveNow()
+        await write(withReviewed: true)
         return state.isQueued(id)
+    }
+
+    /// Versions before 1.7 didn't write down which item the copy is. It has the same date and length.
+    private func findCopies() {
+        for (id, pair) in state.smaller where pair.copy == nil && pair.isCopyGone != true {
+            guard let old = item(id), let date = old.info.date else { continue }
+            let copy = items.first { item in
+                guard item.id != id, let other = item.info.date, abs(other.timeIntervalSince(date)) < 1 else { return false }
+                return old.info.kind == .video
+                    ? item.info.kind == .video && abs(item.info.duration - old.info.duration) < 0.5 : item.info.kind == .photo
+            }
+            if let copy { state.setCopy(copy.id, of: id) }
+        }
     }
 
     // MARK: Similar photos and bursts
@@ -401,24 +512,30 @@ final class GalleryModel: NSObject, ObservableObject {
 
     func pickedFrames(in burst: String?) -> [String]? { burst.flatMap { state.pickedFrames[$0] } }
 
-    /// Keeps these frames of a burst and puts the others in the trash, one by one.
-    func pick(_ kept: Set<String>, from all: [PHAsset], in burst: String) {
+    /// Keeps these frames of a burst and puts the others in the trash, one by one. All of that is one decision.
+    func pick(_ kept: Set<String>, from all: [PHAsset], in burst: String) -> Deck.Action {
         let calendar = Calendar(identifier: .gregorian)
-        state.setPicked(all.map(\.localIdentifier).filter(kept.contains), in: burst)
-        let current = deck?.current
-        let wasDone = current.map { (state.isQueued($0), state.reviewed.contains($0)) }
+        var new = state
+        var action = Deck.Action(place: nil, changes: [], picks: [Deck.Pick(burst: burst, was: state.pickedFrames[burst])])
         for asset in all where !submitted.contains(asset.localIdentifier) {
             let item = Item(asset, calendar: calendar)
-            let isKept = kept.contains(item.id)
-            if contents.indexByID[item.id] == nil { frames[item.id] = isKept ? nil : item }
-            setQueued(!isKept && asset.canPerform(.delete), item)
-            if isKept { state.setReviewed(true, [item.id]) }
+            let isQueued = !kept.contains(item.id) && asset.canPerform(.delete)
+            if contents.indexByID[item.id] == nil { frames[item.id] = item }
+            action.changes.append(Deck.Change(
+                id: item.id, wasQueued: new.isQueued(item.id), wasReviewed: new.reviewed.contains(item.id), isQueued: isQueued))
+            new.setQueued(isQueued, item.id)
+            if !isQueued { new.setReviewed(true, [item.id]) }
         }
+        new.setPicked(all.map(\.localIdentifier).filter(kept.contains), in: burst)
+        state = new
+        lastDeleted = 0
+        showChute()
         saveReviewed()
-        // The burst on screen is decided now.
-        if let current, let wasDone, all.contains(where: { $0.localIdentifier == current }) {
-            deck?.advance(wasQueued: wasDone.0, wasReviewed: wasDone.1, isQueued: state.isQueued(current), isSkipped: isSkipped)
-        }
+        // The burst on screen is decided now, also if its cover stays.
+        guard let current = deck?.current, all.contains(where: { $0.localIdentifier == current }) else { return record(action) }
+        action.place = current
+        deck?.advance(action, isSkipped: isSkipped)
+        return action
     }
 
     /// The trash with everything that goes with it.
@@ -430,14 +547,6 @@ final class GalleryModel: NSObject, ObservableObject {
         if item.asset.canPerform(.delete) { return true }
         Presenter.alert("iOS doesn't allow this item to be deleted.")
         return false
-    }
-
-    private func setQueued(_ isQueued: Bool, _ item: Item) {
-        guard state.isQueued(item.id) != isQueued else { return }
-        state.setQueued(isQueued, item.id)
-        if isQueued { chute.append(item) } else { chute.removeAll { $0.id == item.id } }
-        lastDeleted = 0
-        save()
     }
 
     // MARK: Favourites
@@ -463,12 +572,26 @@ final class GalleryModel: NSObject, ObservableObject {
         guard !isEmptying, !chute.isEmpty else { return }
         // One item that can't be deleted would make the whole batch fail.
         let busy = chute.filter { shrinks.isBusy($0.id) }.count
-        let batch = chute.filter { $0.asset.canPerform(.delete) && !shrinks.isBusy($0.id) }
+        var batch = chute.filter { $0.asset.canPerform(.delete) && !shrinks.isBusy($0.id) }
         let blocked = chute.count - batch.count - busy
         guard !batch.isEmpty else {
             return Presenter.alert(busy > 0
                 ? "This is still being made smaller. Try again when that is finished."
                 : "iOS doesn't allow these items to be deleted.")
+        }
+        let last = Set(state.lastVersions(among: batch.map(\.id)) { item($0) != nil })
+        if !last.isEmpty {
+            let isOne = last.count == 1
+            let choice = await Presenter.ask(
+                isOne ? "This is the last version" : "These are the last versions",
+                "\(itemCount(last.count)) in the trash had a smaller copy, but \(isOne ? "that copy is" : "those copies are") gone, or in the trash as well. Nothing would be left.",
+                [("Keep \(isOne ? "the Original" : "the Originals")", .default), ("Delete Anyway", .destructive)])
+            guard let choice, !isEmptying else { return }
+            if choice == 0 {
+                setQueued(false, for: batch.filter { last.contains($0.id) })
+                batch.removeAll { last.contains($0.id) }
+                guard !batch.isEmpty else { return }
+            }
         }
 
         isEmptying = true
@@ -528,6 +651,12 @@ final class GalleryModel: NSObject, ObservableObject {
         frames = Dictionary(extra.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         favourites = [:]
         adoptOldPlaces()
+        findCopies()
+        // With limited access, missing only means that it isn't shared with the app.
+        if !hasTidied, !isLimited, !loaded.items.isEmpty {
+            hasTidied = true
+            if state.tidy(exists: { item($0) != nil }) { saveReviewed() }
+        }
         chute = state.chute.compactMap { item($0) }
         deck?.keepOnly({ item($0) != nil }, isSkipped: isSkipped)
         version += 1
@@ -629,12 +758,14 @@ final class GalleryModel: NSObject, ObservableObject {
         let infos = items.map(\.info)
         // The longest videos hold the most, so they are measured first.
         let assets = items.sorted { $0.info.duration > $1.info.duration }.map(\.asset)
-        if stats == nil { stats = await Self.stats(infos, sizes) }
-        measured = 0
+        // Later on, what was known before stays in view until the new numbers are complete.
+        let isFirst = measuredVersion == nil
+        if stats == nil || !isFirst { stats = await Self.stats(infos, sizes) }
+        if isFirst { measured = 0 }
         let busy = Busy()
         let found = await SizeIndex.shared.sizes(of: assets) { done, sizes in
             // One at a time and not too often. Adding everything up again takes longer than reading.
-            guard busy.begin() else { return }
+            guard isFirst, busy.begin() else { return }
             Task {
                 let partial = await Self.stats(infos, sizes)
                 await MainActor.run {
@@ -708,7 +839,12 @@ final class GalleryModel: NSObject, ObservableObject {
         let result: Result<Void, Error> = await withCheckedContinuation { done in
             Self.saveQueue.async { done.resume(returning: Result { try store.save(snapshot, withReviewed: withReviewed) }) }
         }
-        if case .failure(let error) = result {
+        switch result {
+        case .success: hasWarnedAboutSaving = false
+        case .failure(let error):
+            // Once is enough. It is tried again with every decision.
+            guard !hasWarnedAboutSaving else { return }
+            hasWarnedAboutSaving = true
             Presenter.alert("Progress couldn't be saved. \(error.localizedDescription)")
         }
     }

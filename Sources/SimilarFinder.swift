@@ -10,6 +10,8 @@ final class SimilarFinder: ObservableObject {
     @Published private(set) var progress: (done: Int, total: Int)?
     /// Waits for the iPhone to cool down.
     @Published private(set) var isPaused = false
+    /// Photos that couldn't be looked at, mostly because they are only in iCloud.
+    @Published private(set) var unread = 0
 
     /// Set by the model that owns this.
     weak var model: GalleryModel?
@@ -31,11 +33,14 @@ final class SimilarFinder: ObservableObject {
             let isFirst = groups.isEmpty
             var found: [SimilarGroup] = []
             var done = 0
+            var missing = 0
             var shown = Date()
             progress = (0, total)
             for run in runs {
                 await waitUntilCool()
-                found += await scanner.groups(in: run.compactMap { model.item($0.id)?.asset }).reversed()
+                let result = await scanner.groups(in: run.compactMap { model.item($0.id)?.asset })
+                found += result.groups.reversed()
+                missing += result.unread
                 done += run.count
                 if Date().timeIntervalSince(shown) > 0.5 {
                     shown = Date()
@@ -45,6 +50,7 @@ final class SimilarFinder: ObservableObject {
             }
             await scanner.store()
             groups = found
+            unread = missing
             progress = nil
             version = current
             task = nil
@@ -67,41 +73,53 @@ private actor SimilarScanner {
     /// Results by photos and their dates of change, so only new or edited ones are looked at again.
     private var known: [String: [SimilarGroup]] = [:]
     private var used: Set<String> = []
+    /// Where a photo couldn't be read. Only for now, so that it is tried again another day.
+    private var incomplete: [String: Result] = [:]
+    typealias Result = (groups: [SimilarGroup], unread: Int)
     private var isLoaded = false
     private var unsaved = 0
     private let url = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("similar.json")
     /// Raised whenever the rules below change.
-    private static let edition = 1
+    private static let edition = 2
     /// Others use 0.30 to 0.40 for this kind of comparison. Apple gives no number.
     private static let limit = 0.35
 
-    func groups(in assets: [PHAsset]) -> [SimilarGroup] {
+    func groups(in assets: [PHAsset]) -> Result {
         if !isLoaded {
             isLoaded = true
             known = (try? JSONDecoder().decode([String: [SimilarGroup]].self, from: Data(contentsOf: url))) ?? [:]
         }
-        guard assets.count > 1 else { return [] }
+        guard assets.count > 1 else { return ([], 0) }
         let key = Self.key(assets)
         used.insert(key)
-        if let groups = known[key] { return groups }
+        if let groups = known[key] { return (groups, 0) }
+        if let result = incomplete[key] { return result }
 
         var grouper = Similar.Grouper<VNFeaturePrintObservation>(limit: Self.limit) { a, b in
             var distance: Float = 0
             return (try? a.computeDistance(&distance, to: b)).map { Double(distance) }
         }
+        var unread = 0
         for asset in assets {
-            guard let date = asset.creationDate, let print = autoreleasepool(invoking: { Self.print(of: asset) }) else { continue }
+            guard let date = asset.creationDate, let print = autoreleasepool(invoking: { Self.print(of: asset) }) else {
+                unread += 1
+                continue
+            }
             grouper.add(asset.localIdentifier, print, at: date)
         }
         let byID = Dictionary(assets.map { ($0.localIdentifier, $0) }, uniquingKeysWith: { first, _ in first })
         let groups = grouper.finish().map { ids in
             SimilarGroup(ids: ids, best: Self.best(of: ids.compactMap { byID[$0] }))
         }.sorted { (byID[$0.id]?.creationDate ?? .distantPast) < (byID[$1.id]?.creationDate ?? .distantPast) }
+        guard unread == 0 else {
+            incomplete[key] = (groups, unread)
+            return (groups, unread)
+        }
         known[key] = groups
         unsaved += 1
         if unsaved >= 200 { write() }
-        return groups
+        return (groups, 0)
     }
 
     /// After everything was looked at. Drops what belongs to photos that are gone.
@@ -184,8 +202,8 @@ private actor SimilarScanner {
         var faceCounts: Set<Int> = []
         for asset in assets {
             let result: (Similar.Quality, Int)? = autoreleasepool {
-                let wanted = min(1000, max(asset.pixelWidth, asset.pixelHeight))
-                guard let image = image(of: asset, side: 1000), let bitmap = image.cgImage,
+                let wanted = min(1400, max(asset.pixelWidth, asset.pixelHeight))
+                guard let image = image(of: asset, side: 1400), let bitmap = image.cgImage,
                       Double(max(bitmap.width, bitmap.height)) >= 0.7 * Double(wanted) else { return nil }
                 let faces = VNDetectFaceCaptureQualityRequest()
                 let beauty = VNCalculateImageAestheticsScoresRequest()
@@ -195,8 +213,11 @@ private actor SimilarScanner {
                 try? handler(for: image)?.perform([faces])
                 try? handler(for: image)?.perform([beauty])
                 let marks = (faces.results ?? []).compactMap { $0.faceCaptureQuality.map(Double.init) }
+                let largest = (faces.results ?? []).map(\.boundingBox).max { $0.width * $0.height < $1.width * $1.height }
                 return (Similar.Quality(
-                    sharpness: sharpness(of: bitmap), faces: marks.min(),
+                    sharpness: sharpness(of: bitmap, side: 512),
+                    faceSharpness: image.imageOrientation == .up ? largest.flatMap { face(in: bitmap, at: $0) } : nil,
+                    faces: marks.min(),
                     beauty: beauty.results?.first.map { Double($0.overallScore) }), marks.count)
             }
             guard let result else { return nil }
@@ -204,12 +225,26 @@ private actor SimilarScanner {
             faceCounts.insert(result.1)
         }
         // With different numbers of people, faces can't be compared.
-        if faceCounts.count > 1 { for index in photos.indices { photos[index].quality.faces = nil } }
+        if faceCounts.count > 1 {
+            for index in photos.indices {
+                photos[index].quality.faces = nil
+                photos[index].quality.faceSharpness = nil
+            }
+        }
         return Similar.best(of: photos)
     }
 
-    private static func sharpness(of image: CGImage) -> Double {
-        let scale = 512 / Double(max(image.width, image.height))
+    /// Nil if the face is too small to tell.
+    private static func face(in image: CGImage, at place: CGRect) -> Double? {
+        // Vision counts from the bottom, pictures from the top.
+        let (width, height) = (CGFloat(image.width), CGFloat(image.height))
+        let rect = CGRect(x: place.minX * width, y: (1 - place.maxY) * height, width: place.width * width, height: place.height * height)
+        guard rect.width >= 60, rect.height >= 60, let part = image.cropping(to: rect) else { return nil }
+        return sharpness(of: part, side: 200)
+    }
+
+    private static func sharpness(of image: CGImage, side: Double) -> Double {
+        let scale = side / Double(max(image.width, image.height))
         let width = max(1, Int(Double(image.width) * scale)), height = max(1, Int(Double(image.height) * scale))
         var grey = [UInt8](repeating: 0, count: width * height)
         let isDrawn = grey.withUnsafeMutableBytes { bytes -> Bool in

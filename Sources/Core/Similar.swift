@@ -85,6 +85,8 @@ enum Similar {
     struct Quality: Equatable {
         /// How crisp the edges are. Only means something next to another photo of the same scene.
         var sharpness: Double
+        /// The same for the largest face alone. A crisp wall behind a blurred face isn't worth much.
+        var faceSharpness: Double?
         /// From 0 to 1, for photos with faces: open eyes, light, not blurred.
         var faces: Double?
         /// From -1 to 1, Apple's own judgement of the whole photo.
@@ -110,14 +112,16 @@ enum Similar {
 
     /// Picks one only if it is clearly ahead. A wrong pick costs more trust than no pick.
     static func best(of photos: [(id: String, quality: Quality)], margin: Double = 0.06) -> String? {
-        let sharpest = photos.map(\.quality.sharpness).max() ?? 0
+        let onFaces = photos.compactMap(\.quality.faceSharpness)
+        let sharpness = onFaces.count == photos.count ? onFaces : photos.map(\.quality.sharpness)
+        let sharpest = sharpness.max() ?? 0
         guard photos.count > 1, sharpest > 0 else { return nil }
         // Faces only count if every photo has one, because "no face" isn't worse than a bad one.
         let hasFaces = photos.allSatisfy { $0.quality.faces != nil }
         let hasBeauty = photos.allSatisfy { $0.quality.beauty != nil }
-        let ranked = photos.map { photo -> (String, Double) in
+        let ranked = zip(photos, sharpness).map { photo, crispness -> (String, Double) in
             let quality = photo.quality
-            var score = 0.5 * (quality.sharpness / sharpest).squareRoot()
+            var score = 0.5 * (crispness / sharpest).squareRoot()
             if hasFaces { score += 0.5 * (quality.faces ?? 0) }
             if hasBeauty { score += 0.3 * (quality.beauty ?? 0) }
             return (photo.id, score)

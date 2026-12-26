@@ -7,7 +7,12 @@ struct ReviewView: View {
     @ObservedObject var feed: LibraryFeed
     @State private var path: [Scope] = []
 
-    private let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: 4)
+    @Environment(\.dynamicTypeSize) private var textSize
+
+    /// Very large text needs wider tiles.
+    private var columns: [GridItem] {
+        Array(repeating: GridItem(.flexible(), spacing: 10), count: textSize.isAccessibilitySize ? 2 : 4)
+    }
 
     var body: some View {
         let months = model.months
@@ -147,7 +152,7 @@ struct ReviewView: View {
 
     private func monthTile(_ item: GalleryModel.MonthSummary) -> some View {
         Button { model.review(.month(item.month)) } label: {
-            ThumbnailView(asset: item.cover, pixels: 360)
+            ThumbnailView(asset: item.cover, pixels: textSize.isAccessibilitySize ? 700 : 360)
                 .aspectRatio(0.75, contentMode: .fit)
                 .shadedForText()
                 .overlay(alignment: .top) {
@@ -170,7 +175,7 @@ struct ReviewView: View {
                     }
                     .lineLimit(1).minimumScaleFactor(0.7)
                     .padding(10)
-                    .dynamicTypeSize(...DynamicTypeSize.xLarge)
+                    .dynamicTypeSize(...(textSize.isAccessibilitySize ? DynamicTypeSize.accessibility2 : .xLarge))
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         }

@@ -183,6 +183,20 @@ enum PhotoLibrary {
         return ids
     }
 
+    /// How many of these someone has put into an album of their own.
+    static func count(ofItemsInAlbums ids: Set<String>) async -> Int {
+        guard !ids.isEmpty else { return 0 }
+        var found: Set<String> = []
+        PHAssetCollection.fetchAssetCollections(with: .album, subtype: .albumRegular, options: nil)
+            .enumerateObjects { album, _, stop in
+                PHAsset.fetchAssets(in: album, options: nil).enumerateObjects { asset, _, _ in
+                    if ids.contains(asset.localIdentifier) { found.insert(asset.localIdentifier) }
+                }
+                if found.count == ids.count { stop.pointee = true }
+            }
+        return found.count
+    }
+
     private static func assets(in album: PHAssetCollection) -> PHFetchResult<PHAsset> {
         let options = PHFetchOptions()
         options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]

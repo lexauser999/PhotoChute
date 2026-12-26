@@ -11,6 +11,12 @@ final class FrameLog {
         var late = 0
         var longest = 0.0
 
+        mutating func add(_ gap: Double, isLate: Bool) {
+            frames += 1
+            longest = max(longest, gap)
+            if isLate { late += 1 }
+        }
+
         var text: String {
             guard frames > 0 else { return "nothing yet" }
             return "\(late.formatted()) of \(frames.formatted()) late, longest \(Int((longest * 1000).rounded())) ms"
@@ -19,21 +25,21 @@ final class FrameLog {
 
     private var drag = Part()
     private var flight = Part()
+    private var kinds: [MediaInfo.Kind: Part] = [:]
     private var last: (time: Double, next: Double)?
     private(set) var swipes = 0
 
     func begin() { last = nil }
     func countSwipe() { swipes += 1 }
 
-    func step(_ link: CADisplayLink, isDragging: Bool) {
+    func step(_ link: CADisplayLink, isDragging: Bool, kind: MediaInfo.Kind?) {
         defer { last = (link.timestamp, link.targetTimestamp) }
         guard let last else { return }
         let expected = last.next - last.time
         let gap = link.timestamp - last.time
-        let part = isDragging ? \FrameLog.drag : \FrameLog.flight
-        self[keyPath: part].frames += 1
-        self[keyPath: part].longest = max(self[keyPath: part].longest, gap)
-        if expected > 0, gap > expected * 1.5 { self[keyPath: part].late += 1 }
+        let isLate = expected > 0 && gap > expected * 1.5
+        if isDragging { drag.add(gap, isLate: isLate) } else { flight.add(gap, isLate: isLate) }
+        if let kind { kinds[kind, default: Part()].add(gap, isLate: isLate) }
     }
 
     var report: String {
@@ -43,6 +49,9 @@ final class FrameLog {
             \(swipes.formatted()) swipes since the app was opened
             Finger down: \(drag.text)
             After letting go: \(flight.text)
+            On photos: \((kinds[.photo] ?? Part()).text)
+            On Live Photos: \((kinds[.livePhoto] ?? Part()).text)
+            On videos: \((kinds[.video] ?? Part()).text)
             Screen: up to \(UIScreen.main.maximumFramesPerSecond) frames per second
             Low Power Mode: \(info.isLowPowerModeEnabled ? "on" : "off")
             iPhone: \(isWarm ? "warm" : "cool")

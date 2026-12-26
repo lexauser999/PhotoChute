@@ -217,6 +217,21 @@ enum Presenter {
     }
 }
 
+extension Presenter {
+    /// Asks something that can also be cancelled. Returns which answer it was.
+    static func ask(_ title: String, _ message: String, _ answers: [(title: String, style: UIAlertAction.Style)]) async -> Int? {
+        guard let front else { return nil }
+        return await withCheckedContinuation { done in
+            let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+            for (index, answer) in answers.enumerated() {
+                alert.addAction(UIAlertAction(title: answer.title, style: answer.style) { _ in done.resume(returning: index) })
+            }
+            alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in done.resume(returning: nil) })
+            front.present(alert, animated: true)
+        }
+    }
+}
+
 // MARK: Words and numbers
 
 extension Month {
@@ -369,23 +384,28 @@ struct FileSizeText: View {
 struct FactPills: View {
     @ObservedObject var model: GalleryModel
     let item: Item
-    /// Makes the size of a video a button.
+    /// These make the pills buttons.
+    var onTrash: (() -> Void)?
     var onShrink: (() -> Void)?
+    var onBurst: (() -> Void)?
     @State private var frames: (id: String, count: Int)?
 
     var body: some View {
         HStack(spacing: 6) {
-            if model.isQueued(item.id) { Pill(text: "In trash", isQueued: true) }
-            if let onShrink, item.info.kind == .video, !model.isQueued(item.id) {
-                FileSizeText(item: item, isPill: true, icon: "arrow.down.right.and.arrow.up.left")
-                    .padding(.vertical, 10).contentShape(Rectangle())
-                    .onTapGesture(perform: onShrink)
-                    .padding(.vertical, -10)
-            } else {
-                FileSizeText(item: item, isPill: true)
+            let isQueued = model.isQueued(item.id)
+            if isQueued {
+                button(onTrash) { Pill(text: "In trash", isQueued: true, icon: onTrash == nil ? nil : "arrow.uturn.backward") }
+            }
+            let canShrink = onShrink != nil && item.info.kind != .photo && !isQueued
+            button(canShrink ? onShrink : nil) {
+                FileSizeText(item: item, isPill: true, icon: canShrink
+                    ? item.info.kind == .video ? "arrow.down.right.and.arrow.up.left" : "livephoto.slash" : nil)
             }
             if item.info.isBurst {
-                Pill(text: frames.flatMap { $0.id == item.id ? "Burst · \($0.count.formatted())" : nil } ?? "Burst")
+                button(onBurst) {
+                    Pill(text: frames.flatMap { $0.id == item.id ? "Burst · \($0.count.formatted())" : nil } ?? "Burst",
+                         icon: onBurst == nil ? nil : "chevron.right")
+                }
                     .task(id: item.id) {
                         let asset = item.asset
                         let count = await Task.detached { PhotoLibrary.frames(of: asset).count }.value
@@ -397,6 +417,16 @@ struct FactPills: View {
         }
         // Larger text would push the photo off the screen.
         .dynamicTypeSize(...DynamicTypeSize.xLarge)
+    }
+
+    /// Easier to hit than it looks.
+    @ViewBuilder private func button<Label: View>(_ action: (() -> Void)?, @ViewBuilder label: () -> Label) -> some View {
+        if let action {
+            Button(action: action) { label().padding(.vertical, 10).contentShape(Rectangle()) }
+                .buttonStyle(.plain).padding(.vertical, -10)
+        } else {
+            label()
+        }
     }
 }
 

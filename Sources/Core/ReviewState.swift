@@ -7,6 +7,17 @@ struct ReviewState: Codable, Equatable {
     struct Smaller: Codable, Equatable {
         let before: Int64
         let after: Int64
+        /// The smaller item. Versions before 1.7 didn't write it down.
+        var copy: String?
+        /// The copy was deleted while its original was in the trash. The original is the last version then.
+        var isCopyGone: Bool?
+    }
+
+    /// Counts something without making two states differ.
+    struct Counter: Equatable {
+        private(set) var value = 0
+        mutating func raise() { value += 1 }
+        static func == (a: Counter, b: Counter) -> Bool { true }
     }
 
     /// PhotoKit local identifiers, oldest first.
@@ -31,6 +42,10 @@ struct ReviewState: Codable, Equatable {
     private(set) var pickedFrames: [String: [String]] = [:]
     /// Same content as `chute`, for fast lookup. Not saved.
     private var queued: Set<String> = []
+    /// Raised whenever something may be undecided again. Not saved.
+    private(set) var reopened = Counter()
+    /// Which groups an item was set apart in. Not saved.
+    private var apart: [String: [Int]] = [:]
 
     private enum CodingKeys: String, CodingKey {
         case chute, places, deletedCount, deletedBytes, smaller, shrunkCount, shrunkBefore, shrunkAfter
@@ -49,11 +64,35 @@ struct ReviewState: Codable, Equatable {
         } else {
             chute.removeAll { $0 == id }
             queued.remove(id)
+            if smaller[id]?.isCopyGone == true { smaller[id] = nil }
+            reopened.raise()
         }
     }
 
+    /// Many at once. One by one, taking thousands out would take a while.
+    mutating func setQueued(_ isQueued: Bool, _ ids: [String]) {
+        guard !isQueued, ids.count > 1 else { return ids.forEach { setQueued(isQueued, $0) } }
+        let gone = Set(ids)
+        chute.removeAll { gone.contains($0) }
+        queued.subtract(gone)
+        for id in ids where smaller[id]?.isCopyGone == true { smaller[id] = nil }
+        reopened.raise()
+    }
+
     mutating func setReviewed(_ isReviewed: Bool, _ ids: some Sequence<String>) {
-        if isReviewed { reviewed.formUnion(ids) } else { reviewed.subtract(ids) }
+        if isReviewed { return reviewed.formUnion(ids) }
+        reviewed.subtract(ids)
+        reopened.raise()
+    }
+
+    /// Takes back one decision, with everything it did. What was changed again since then stays.
+    mutating func restore(_ action: Deck.Action) {
+        let same = action.changes.filter { isQueued($0.id) == $0.isQueued && $0.wasQueued != $0.isQueued }
+        setQueued(true, same.filter(\.wasQueued).map(\.id))
+        setQueued(false, same.filter { !$0.wasQueued }.map(\.id))
+        setReviewed(true, action.changes.filter(\.wasReviewed).map(\.id))
+        setReviewed(false, action.changes.filter { !$0.wasReviewed }.map(\.id))
+        for pick in action.picks { setPicked(pick.was, in: pick.burst) }
     }
 
     /// Turns the date an older version kept for a month into the items it stood for.
@@ -66,28 +105,55 @@ struct ReviewState: Codable, Equatable {
 
     // MARK: Smaller copies
 
-    mutating func addSmaller(_ id: String, before: Int64, after: Int64) {
-        smaller[id] = Smaller(before: before, after: after)
+    mutating func addSmaller(_ id: String, before: Int64, after: Int64, copy: String? = nil) {
+        smaller[id] = Smaller(before: before, after: after, copy: copy)
     }
+
+    /// For what an older version left out.
+    mutating func setCopy(_ copy: String, of id: String) { smaller[id]?.copy = copy }
+
+    /// Originals whose smaller copy is gone, or about to go. Deleting them would lose the last version.
+    func lastVersions(among ids: [String], exists: (String) -> Bool) -> [String] {
+        ids.filter { id in
+            guard let pair = smaller[id] else { return false }
+            guard pair.isCopyGone != true, let copy = pair.copy else { return true }
+            return !exists(copy) || isQueued(copy)
+        }
+    }
+
+    func hasSmallerCopy(_ id: String) -> Bool { smaller[id].map { $0.isCopyGone != true } ?? false }
 
     var savedBytes: Int64 { max(0, shrunkBefore - shrunkAfter) }
 
     /// What emptying the chute would add to that.
     var waiting: (count: Int, bytes: Int64) {
-        let found = smaller.filter { queued.contains($0.key) }.values
+        let found = smaller.filter { queued.contains($0.key) && $0.value.isCopyGone != true }.values
         return (found.count, found.reduce(0) { $0 + max(0, $1.before - $1.after) })
     }
 
     // MARK: Similar photos and bursts
 
-    mutating func setNotSimilar(_ ids: [String]) { if !isNotSimilar(ids) { notSimilar.append(ids) } }
+    mutating func setNotSimilar(_ ids: [String]) {
+        guard !isNotSimilar(ids) else { return }
+        for id in ids { apart[id, default: []].append(notSimilar.count) }
+        notSimilar.append(ids)
+    }
 
     /// Also true for what is left of such a group.
     func isNotSimilar(_ ids: [String]) -> Bool {
-        notSimilar.contains { group in ids.allSatisfy(group.contains) }
+        guard let first = ids.first else { return true }
+        return apart[first]?.contains { index in ids.allSatisfy(notSimilar[index].contains) } ?? false
     }
 
-    mutating func takeBackNotSimilar(_ ids: [String]) { notSimilar.removeAll { $0 == ids } }
+    mutating func takeBackNotSimilar(_ ids: [String]) {
+        notSimilar.removeAll { $0 == ids }
+        indexGroups()
+    }
+
+    private mutating func indexGroups() {
+        apart = [:]
+        for (index, group) in notSimilar.enumerated() { for id in group { apart[id, default: []].append(index) } }
+    }
 
     mutating func setPicked(_ ids: [String]?, in burst: String) { pickedFrames[burst] = ids }
 
@@ -95,8 +161,9 @@ struct ReviewState: Codable, Equatable {
 
     /// Drops items that have just been deleted from the library. `sizes` may lack some.
     mutating func markDeleted(_ ids: [String], sizes: [String: Int64] = [:]) {
+        forgetCopies(Set(ids))
         for id in ids {
-            if let pair = smaller.removeValue(forKey: id) {
+            if let pair = smaller.removeValue(forKey: id), pair.isCopyGone != true {
                 shrunkCount += 1
                 shrunkBefore += pair.before
                 shrunkAfter += pair.after
@@ -111,8 +178,9 @@ struct ReviewState: Codable, Equatable {
     /// Items that were deleted somewhere else. If one is recovered later, it starts afresh.
     mutating func forget(_ ids: [String]) {
         let gone = Set(ids)
+        forgetCopies(gone)
         for id in ids {
-            guard let pair = smaller.removeValue(forKey: id) else { continue }
+            guard let pair = smaller.removeValue(forKey: id), pair.isCopyGone != true else { continue }
             shrunkCount += 1
             shrunkBefore += pair.before
             shrunkAfter += pair.after
@@ -120,6 +188,33 @@ struct ReviewState: Codable, Equatable {
         queued.subtract(gone)
         reviewed.subtract(gone)
         chute.removeAll { gone.contains($0) }
+    }
+
+    /// Nothing was saved if the smaller copy was deleted.
+    private mutating func forgetCopies(_ gone: Set<String>) {
+        for (id, pair) in smaller where pair.copy.map(gone.contains) == true {
+            if isQueued(id) { smaller[id]?.isCopyGone = true } else { smaller[id] = nil }
+        }
+    }
+
+    /// Everything that is written down, to find out what of it is still in the library.
+    var known: Set<String> {
+        reviewed.union(chute).union(smaller.keys).union(smaller.values.compactMap { $0.isCopyGone == true ? nil : $0.copy })
+    }
+
+    /// Forgets items that were deleted while the app was closed. Returns whether anything changed.
+    /// If most of them seem to be missing, the library is more likely not complete yet, as after moving to
+    /// a new iPhone. Then nothing is forgotten.
+    mutating func tidy(exists: (String) -> Bool) -> Bool {
+        let known = self.known
+        let picked = Set(pickedFrames.values.joined())
+        let gone = known.filter { !picked.contains($0) && !exists($0) }
+        guard gone.count <= max(20, known.count / 2) else { return false }
+        let old = self
+        if !gone.isEmpty { forget(Array(gone)) }
+        notSimilar.removeAll { $0.filter(exists).count < 2 }
+        indexGroups()
+        return self != old
     }
 
     // MARK: Kept items as a file
@@ -150,5 +245,6 @@ extension ReviewState {
         notSimilar = try value(.notSimilar, [])
         pickedFrames = try value(.pickedFrames, [:])
         queued = Set(chute)
+        indexGroups()
     }
 }
