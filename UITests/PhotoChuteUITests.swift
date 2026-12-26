@@ -241,14 +241,19 @@ final class PhotoChuteUITests: XCTestCase {
         XCTAssertEqual(app.cells["gridItem"].firstMatch.label, top)
         XCTAssertTrue(app.cells["gridItem"].firstMatch.isHittable, "Dragging the handle to the top goes there")
         // Zooming never selects anything, in or out of selecting.
-        let grid = app.collectionViews.containing(.cell, identifier: "gridItem").firstMatch
-        grid.pinch(withScale: 2, velocity: 2)
-        grid.pinch(withScale: 0.5, velocity: -2)
+        // On a tile in the middle, because fingers spread over the whole grid would land on the tab bar.
+        var tile: XCUIElement {
+            let middle = app.frame.height / 2
+            let cells = app.cells.matching(identifier: "gridItem").allElementsBoundByIndex
+            return cells.min { abs($0.frame.midY - middle) < abs($1.frame.midY - middle) } ?? app.cells["gridItem"].firstMatch
+        }
+        tile.pinch(withScale: 2, velocity: 2)
+        tile.pinch(withScale: 0.5, velocity: -2)
         XCTAssertEqual(app.buttons["select"].label, "Select")
         XCTAssertFalse(app.buttons["closeDeck"].exists)
         app.buttons["select"].tap()
-        grid.pinch(withScale: 0.5, velocity: -2)
-        grid.pinch(withScale: 2, velocity: 2)
+        tile.pinch(withScale: 0.5, velocity: -2)
+        tile.pinch(withScale: 2, velocity: 2)
         XCTAssertTrue(app.staticTexts["Tap to select"].exists)
         // Zooming may have scrolled, so only tiles clear of the bars are tapped.
         // One of them is in the trash already.
@@ -256,8 +261,8 @@ final class PhotoChuteUITests: XCTestCase {
             .filter { ($0.value as? String)?.contains("trash") != true }.map(\.frame)
             .filter { $0.minY > 130 && $0.maxY < app.frame.height * 0.8 }
         XCTAssertGreaterThanOrEqual(clear.count, 2)
-        for tile in clear.prefix(2) {
-            app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: tile.midX, dy: tile.midY)).tap()
+        for place in clear.prefix(2) {
+            app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: place.midX, dy: place.midY)).tap()
         }
         snapshot("8-selecting")
         app.buttons["chuteSelected"].tap()
