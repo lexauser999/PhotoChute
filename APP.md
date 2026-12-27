@@ -335,6 +335,8 @@ The app sends nothing to any server of its own. iOS itself may fetch originals f
 | Compression with the app closed | On trial (S3d) |
 | Free space, month filter, month summary | Done (C2c, L8, D14) |
 | **My own find:** similar photos could stop at "Comparing 0 of …" on iOS 27 and never go on | Fixed |
+| **My own find:** *Keep Only the Photo* could stay at 0% on iOS 27 | Fixed. Seen on a simulated iPhone only |
+| **My own find:** a video whose request iOS never answers stayed without a picture | It is asked for once more after 12 seconds |
 | **My own find:** the year labels in Insights overlapped on iOS 27 | Fixed |
 | Hiding a photo in Photos made the app forget its decision | Fixed. Hidden items keep what you decided |
 | Audio Mix lost after making a video smaller | A likely cause was found and fixed: Photos needs a third track beside the two sound tracks, and that one was left behind. Please check it on a real recording |
