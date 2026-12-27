@@ -780,8 +780,8 @@ final class PhotoChuteUITests: XCTestCase {
         // Only there once iOS has accepted it.
         let note = app.staticTexts["remindNote"]
         XCTAssertTrue(note.waitForExistence(timeout: 20), springboard.debugDescription + app.debugDescription)
-        XCTAssertTrue(note.label.contains("You'll be reminded on"), note.label)
         snapshot("22-reminding")
+        XCTAssertTrue(note.label.contains("You'll be reminded on"), note.label)
     }
 
     /// The window that iOS shows for choosing a file runs in an app of its own.

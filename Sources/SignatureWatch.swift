@@ -11,6 +11,8 @@ final class SignatureWatch: ObservableObject {
     @Published private(set) var isReminding = UserDefaults.standard.bool(forKey: key)
     /// When the reminder comes, or why it doesn't. Only once iOS has accepted it.
     @Published private(set) var note: String?
+    /// Only the latest attempt counts.
+    private var attempt = 0
 
     private static let key = "remindsOfEnd"
     private static let ids = ["signature-0", "signature-1"]
@@ -52,30 +54,49 @@ final class SignatureWatch: ObservableObject {
     }
 
     private func schedule() async {
+        attempt += 1
+        let attempt = attempt
         let center = UNUserNotificationCenter.current()
         center.removePendingNotificationRequests(withIdentifiers: Self.ids)
         note = nil
         guard isReminding, let expires else { return }
         // Can be switched off in the Settings app at any time.
         guard await center.notificationSettings().authorizationStatus != .denied else {
-            if isReminding { note = "Notifications are off for PhotoChute in the Settings app." }
+            if attempt == self.attempt { note = "Notifications are off for PhotoChute in the Settings app." }
             return
         }
         var first: Date?
+        var refusal: Error?
         for (id, date) in zip(Self.ids, Signature.reminders(before: expires, now: Date())) {
             let content = UNMutableNotificationContent()
             content.title = "PhotoChute stops opening soon"
             content.body = "Install it again with Sideloadly before \(expires.formatted(date: .abbreviated, time: .shortened)). Don't delete the app, or your progress is lost."
             content.sound = .default
-            let isAdded = (try? await center.add(UNNotificationRequest(
-                identifier: id, content: content,
-                trigger: UNTimeIntervalNotificationTrigger(timeInterval: max(1, date.timeIntervalSinceNow), repeats: false)))) != nil
-            if isAdded, first == nil { first = date }
+            // Just after someone allows it, iOS can still refuse for a moment.
+            for wait in [0, 1, 2, 4] {
+                try? await Task.sleep(nanoseconds: UInt64(wait) * 1_000_000_000)
+                guard attempt == self.attempt else { return }
+                do {
+                    try await center.add(UNNotificationRequest(
+                        identifier: id, content: content,
+                        trigger: UNTimeIntervalNotificationTrigger(timeInterval: max(1, date.timeIntervalSinceNow), repeats: false)))
+                    if first == nil { first = date }
+                    break
+                } catch { refusal = error }
+            }
         }
-        // Switched off again in the meantime.
-        guard isReminding else { return center.removePendingNotificationRequests(withIdentifiers: Self.ids) }
-        note = first.map { "You'll be reminded on \($0.formatted(date: .abbreviated, time: .shortened))." }
-            ?? "There is too little time left for a reminder."
+        guard attempt == self.attempt else {
+            // Switched off again in the meantime.
+            if !isReminding { center.removePendingNotificationRequests(withIdentifiers: Self.ids) }
+            return
+        }
+        if let first {
+            note = "You'll be reminded on \(first.formatted(date: .abbreviated, time: .shortened))."
+        } else if let refusal = refusal as NSError? {
+            note = "iOS didn't accept the reminder. Switch it off and on to try again. (\(refusal.domain) \(refusal.code))"
+        } else {
+            note = "There is too little time left for a reminder."
+        }
     }
 }
 

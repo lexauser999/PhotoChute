@@ -115,20 +115,20 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - group: care
+            tests: test8Backup test8EndOfSignature
+          - group: media
+            tests: test4AlbumsAndMedia test5LivePhoto test9EmptyingTheChute
           - group: deck
             tests: test1Swiping test3LibraryAndViewer
           - group: months
             tests: test2MonthAndJumping test8Filters
           - group: insights
             tests: test6Insights test7MakingAVideoSmaller
-          - group: media
-            tests: test4AlbumsAndMedia test5LivePhoto test9EmptyingTheChute
           - group: new
             tests: test8Albums test8LargeText test8SeveralVideos
           - group: similar
             tests: test8SimilarPhotos
-          - group: care
-            tests: test8Backup test8EndOfSignature
           # The oldest iOS the app runs on. Only the older machines still have a simulator for it.
           - group: ios18
             os: macos-15
