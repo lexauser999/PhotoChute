@@ -44,5 +44,5 @@ for copy in sys.argv[2:]:
     print(json.dumps(dict(
         copy=os.path.basename(copy), size=os.path.getsize(copy)/os.path.getsize(orig),
         vmaf=vmaf(copy,orig,w,h,'version='+('vmaf_4k_v0.6.1' if big else 'vmaf_v0.6.1'),log),
-        phone=vmaf(copy,orig,*((w//2,h//2) if big else (w,h)),r'version=vmaf_v0.6.1\\:enable_transform=true',log),
+        phone=vmaf(copy,orig,*((w//2,h//2) if big else (w,h)),r'version=vmaf_v0.6.1\:enable_transform=true',log),
         frames=kinds[:40], f={k:[round(x[k],5) for x in fs] for k in fs[0]})),flush=True)
