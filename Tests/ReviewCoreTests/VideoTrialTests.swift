@@ -203,7 +203,7 @@ final class CalibrationTests: XCTestCase {
                 let score = try await VideoTrial.score(AVURLAsset(url: copy), of: asset, facts: facts)
                 print("WHOLE", name, kind, plan.base, String(format: "%.4f", score), Double(size) / Double(bytes))
             }
-            for base in ShrinkPlan.rungs.dropLast() {
+            for base in [7.5, 5.5, 4, 3, 2.6, 2.2, 1.9, 1.6, 1.2] {
                 if let plan = ShrinkPlan(.smaller, base: base, facts: facts) { try await measure(plan, "same") }
             }
             if let plan = ShrinkPlan(.hd, base: 3, facts: facts) { try await measure(plan, "hd") }
