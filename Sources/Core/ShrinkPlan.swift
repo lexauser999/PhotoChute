@@ -63,7 +63,7 @@ struct ShrinkPlan: Equatable, Identifiable {
     /// Millions of bits each second for that, from hardly any to more than most videos need.
     static let rungs = [1.1, 1.6, 2.2, 3.0, 4.0, 5.5, 7.5, 10]
     /// The other way, if the encoder can: the same quality everywhere, and as much room as that takes.
-    static let qualities = [0.3, 0.35, 0.4, 0.45, 0.5, 0.55, 0.6, 0.65, 0.7, 0.75, 0.8]
+    static let qualities = [0.4, 0.45, 0.5, 0.55, 0.6, 0.65, 0.7, 0.8]
     /// Less than this isn't worth a new file.
     static let leastSaving = 0.15
 
@@ -125,7 +125,7 @@ struct ShrinkPlan: Equatable, Identifiable {
     /// What usually comes out, for videos nobody has looked at yet.
     static func usual(for facts: VideoFacts) -> [ShrinkPlan] {
         let isLarge = facts.shortSide >= 1300
-        let bases: [Goal: Double] = [.best: isLarge ? 4 : 5.5, .smaller: isLarge ? 2.2 : 3, .hd: 3]
+        let bases: [Goal: Double] = [.best: isLarge ? 5 : 5.5, .smaller: isLarge ? 2.4 : 4, .hd: 3]
         return worthwhile(Goal.allCases.compactMap { ShrinkPlan($0, base: bases[$0]!, facts: facts) }, for: facts)
     }
 
@@ -238,7 +238,9 @@ struct ShrinkState: Equatable {
         guard isPossible, !hasCopy, madeFrom == nil, let facts, facts.whole > 0 else { return }
         let plans = check?.plans(for: facts) ?? ShrinkPlan.usual(for: facts)
         // What is suggested, and not the most there could be.
-        guard let plan = plans.first(where: { $0.goal == .smaller }) ?? plans.first else { return }
+        // Losing resolution only counts if it hardly shows.
+        let usable = plans.filter { $0.goal != .hd || ($0.score ?? 0) >= Match.slightlySofter }
+        guard let plan = usable.first(where: { $0.goal == .smaller }) ?? usable.first else { return }
         let saving = facts.whole - plan.bytes
         canSave = saving
         share = Double(saving) / Double(facts.whole)

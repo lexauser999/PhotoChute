@@ -54,6 +54,11 @@ final class VideoTrialTests: XCTestCase {
             let seen = Seen()
             let trial = try await VideoTrial.run(asset, facts: facts, goals: Goal.allCases, in: folder) { seen.add($0) }
             print("trial", url.lastPathComponent, trial.check.choices)
+            if url == movie {
+                XCTAssertNotNil(trial.check.choices.first { $0.goal == .smaller }, "This one can get smaller")
+            } else {
+                XCTAssertTrue(trial.check.choices.isEmpty, "This one is all noise, so every smaller copy looks bad")
+            }
             for choice in trial.check.choices {
                 XCTAssertGreaterThanOrEqual(choice.score, Match.wanted(choice.goal))
                 XCTAssertGreaterThan(choice.rate, 0)

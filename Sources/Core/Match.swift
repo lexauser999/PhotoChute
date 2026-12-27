@@ -7,9 +7,11 @@ import Foundation
 /// opinions of many people.
 enum Match {
     /// From here on, people don't see a difference next to each other.
-    static let same = 0.945
+    static let same = 0.95
     /// From here on, they only see it when they look for it.
-    static let slightlySofter = 0.909
+    static let slightlySofter = 0.91
+    /// Below this it looks bad, so it isn't offered at all.
+    static let clearlySofter = 0.87
     /// Fine enough to notice when something gets softer. Noise is finer than that, and nobody misses it.
     private static let lines = 540.0
 
@@ -172,12 +174,12 @@ enum Match {
         return min(mean, weak + 0.04)
     }
 
-    /// What a way of making a video smaller has to reach to be offered. 1080p is offered as it is, with a word on how it looks.
+    /// What a way of making a video smaller has to reach to be offered. 1080p comes with a word on how it looks.
     static func wanted(_ goal: Goal) -> Double {
         switch goal {
         case .best: return same
         case .smaller: return slightlySofter
-        case .hd: return 0
+        case .hd: return clearlySofter
         }
     }
 

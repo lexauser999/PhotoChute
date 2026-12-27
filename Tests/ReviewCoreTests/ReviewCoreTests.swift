@@ -918,10 +918,10 @@ final class ShrinkStateTests: XCTestCase {
     private let large = VideoFacts(width: 1920, height: 1080, framesPerSecond: 30, seconds: 60, bytes: 100_000_000)
 
     func testWhatIsSaidAboutAVideo() {
-        let some = VideoFacts(width: 1920, height: 1080, framesPerSecond: 30, seconds: 60, bytes: 35_000_000)
+        let some = VideoFacts(width: 1920, height: 1080, framesPerSecond: 30, seconds: 60, bytes: 45_000_000)
         let small = VideoFacts(width: 1280, height: 720, framesPerSecond: 30, seconds: 60, bytes: 12_000_000)
         XCTAssertEqual(ShrinkState(facts: large).kind, .lots)
-        XCTAssertGreaterThan(ShrinkState(facts: large).canSave ?? 0, 70_000_000)
+        XCTAssertGreaterThanOrEqual(ShrinkState(facts: large).canSave ?? 0, 70_000_000)
         XCTAssertEqual(ShrinkState(facts: some).kind, .some)
         XCTAssertEqual(ShrinkState(facts: small).kind, .compact)
         XCTAssertEqual(ShrinkState(facts: nil).kind, .compact)

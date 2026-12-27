@@ -125,7 +125,8 @@ struct VideoTrial {
             try await take(plan)
             last = plan
         }
-        if goals.contains(.hd), let plan = ShrinkPlan(.hd, base: 3, quality: keepsQuality ? 0.6 : nil, facts: facts) { try await take(plan) }
+        if goals.contains(.hd), let plan = ShrinkPlan(.hd, base: 3, quality: keepsQuality ? 0.6 : nil, facts: facts),
+           try await attempt(plan).score >= Match.wanted(.hd) { try await take(plan) }
         for (_, old) in tried where !copies.values.contains(old.url) { try? FileManager.default.removeItem(at: old.url) }
         return VideoTrial(original: reel, copies: copies, check: ShrinkCheck(choices: choices))
     }
