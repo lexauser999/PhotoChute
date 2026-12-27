@@ -826,7 +826,7 @@ final class PhotoChuteUITests: XCTestCase {
         XCTAssertTrue(repair.waitForExistence(timeout: 30), app.debugDescription)
         XCTAssertTrue(app.staticTexts["1 copy is only 720p"].exists, app.debugDescription)
         XCTAssertEqual(number(in: chuteButton.label), 1, "The original")
-        let old = app.cells.matching(NSPredicate(format: "label BEGINSWITH 'Video, 0:03' AND value CONTAINS 'Made smaller'"))
+        let old = app.cells.matching(NSPredicate(format: "label BEGINSWITH 'Video, 0:06' AND value CONTAINS 'Made smaller'"))
         XCTAssertTrue(old.firstMatch.waitForExistence(timeout: 20), app.debugDescription)
         let count = app.cells.matching(identifier: "gridItem").count
         snapshot("18-old-copy")
@@ -840,6 +840,8 @@ final class PhotoChuteUITests: XCTestCase {
         let new = app.cells.matching(NSPredicate(
             format: "label BEGINSWITH 'Video, 0:02' AND value CONTAINS 'Made smaller' AND NOT value CONTAINS[c] 'trash'"))
         XCTAssertEqual(new.count, 1, app.debugDescription)
+        let trashed = app.cells.matching(NSPredicate(format: "label BEGINSWITH 'Video, 0:06' AND value CONTAINS 'in the trash'"))
+        XCTAssertEqual(trashed.count, 1, "The old copy")
         // Still so after a restart, and the new copy belongs to the original.
         app.terminate()
         app.launchArguments = ["-hurry"]

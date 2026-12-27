@@ -314,11 +314,11 @@ struct ScopeGrid: View {
     /// Copies in 720p that earlier versions made, while the better original still exists.
     private func repair(_ total: VideoTotal) -> some View {
         let count = total.coarse.count
-        let lost = total.lostCoarse == 0 ? "" : " \(total.lostCoarse.formatted()) more have no original left."
+        let lost = total.lostCoarse == 0 ? "" : " \(total.lostCoarse.formatted()) more \(total.lostCoarse == 1 ? "has" : "have") no original left."
         return HStack(spacing: 4) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(count == 1 ? "1 copy is only 720p" : "\(count.formatted()) copies are only 720p").font(.subheadline.weight(.semibold))
-                Text("Their originals are still here, so they can be made again, better.\(lost)")
+                Text("\(count == 1 ? "Its original is still here, so it" : "Their originals are still here, so they") can be made again, better.\(lost)")
                     .font(.footnote).foregroundColor(.subdued).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 4)
