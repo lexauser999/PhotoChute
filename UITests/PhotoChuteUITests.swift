@@ -630,6 +630,8 @@ final class PhotoChuteUITests: XCTestCase {
         XCTAssertEqual(number(in: chuteButton.label), 1, "Now the copy is in the trash")
         snapshot("16-original-again")
         app.buttons["closeDeck"].tap()
+        sleep(1)
+        filter("all")
         // It counts as a video like any other again.
         let open = clips.matching(NSPredicate(format: "value CONTAINS 'to save'")).firstMatch
         XCTAssertTrue(open.waitForExistence(timeout: 20), app.debugDescription)
@@ -756,6 +758,8 @@ final class PhotoChuteUITests: XCTestCase {
         XCTAssertGreaterThanOrEqual(over[0] + over[1], 2, app.debugDescription)
         XCTAssertEqual(number(in: chuteButton.label), over[0], "Only originals with a copy are in the trash")
         app.buttons["closeShrinks"].tap()
+        sleep(1)
+        XCTAssertEqual(number(in: app.buttons["reviewThese"].label), 4, "What is in the trash isn't counted")
     }
 
     /// Stopping keeps everything as it was.

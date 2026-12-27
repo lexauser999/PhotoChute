@@ -223,7 +223,7 @@ struct ScopeGrid: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 if scope.isAboutSize {
-                    Chip(text: "All", isOn: kind == nil) { kind = nil }.id("all")
+                    Chip(text: "All", isOn: kind == nil) { kind = nil }.id("all").accessibilityIdentifier("filter-all")
                     ForEach(ShrinkState.Kind.allCases, id: \.self) { choice in
                         Chip(text: choice.title, isOn: kind == choice) { kind = choice }.id(choice.rawValue)
                             .accessibilityIdentifier("filter-\(choice.rawValue)")
@@ -395,12 +395,13 @@ struct ScopeGrid: View {
             .padding(8)
             .background(.ultraThinMaterial, in: Capsule())
             .padding(12)
-        } else if onPick == nil, !isTab, !items.isEmpty {
+        } else if onPick == nil, !isTab, let open = Optional(items.count { !model.isQueued($0.id) }), open > 0 {
+            // Swiping passes over what is in the trash, so that isn't counted.
             // As shown, because a mix would come out differently the second time.
             Button {
                 if part == .all, kind == nil, !isVideoPage { model.review(scope) } else { model.review(scope, part: part, ids: items.map(\.id)) }
             } label: {
-                Label("Review \(itemCount(items.count))", systemImage: "hand.draw.fill")
+                Label("Review \(itemCount(open))", systemImage: "hand.draw.fill")
                     .font(.headline.monospacedDigit()).foregroundColor(.black)
                     .padding(.horizontal, 24).frame(minHeight: 52)
             }

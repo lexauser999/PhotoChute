@@ -126,7 +126,7 @@ struct InsightsView: View {
                     }
                     .accessibilityIdentifier("insight-similar")
                     if let videos = stats.groups[.videos] {
-                        row("Videos to make smaller", total: videos, scope: .category(.videos)) {
+                        row("Make videos smaller", total: videos, scope: .category(.videos)) {
                             Image(systemName: "arrow.down.right.and.arrow.up.left").frame(width: 28)
                         }
                         .accessibilityIdentifier("insight-videos")
