@@ -540,7 +540,7 @@ final class PhotoChuteUITests: XCTestCase {
         snapshot("16-pieces", after: 2)
         let line = app.descendants(matching: .any)["piecesLine"].firstMatch
         let was = line.frame.midX
-        line.press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.5)))
+        line.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.5)))
         XCTAssertLessThan(line.frame.midX, was - 40)
         app.buttons["piecesPlay"].tap()
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).doubleTap()
