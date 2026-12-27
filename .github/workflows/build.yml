@@ -62,7 +62,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
-      - run: swift test
+      # As fast as in the finished app, since pictures are compared here.
+      - run: swift test -c release -Xswiftc -enable-testing
 
   # The app and its UI tests for the simulator, built once for all test groups that use the same Xcode.
   # Runs alongside the build, so the IPA doesn't wait for the simulator.
@@ -94,7 +95,7 @@ jobs:
             -scheme PhotoChute \
             -destination "generic/platform=iOS Simulator" \
             -derivedDataPath build/sim \
-            ONLY_ACTIVE_ARCH=YES ARCHS=arm64
+            ONLY_ACTIVE_ARCH=YES ARCHS=arm64 SWIFT_OPTIMIZATION_LEVEL=-O SWIFT_COMPILATION_MODE=wholemodule
           test -f build/live/IMG_0100.JPG
           tar czf tests.tgz build/live build/sim/Build/Products
 
@@ -131,6 +132,8 @@ jobs:
             tests: test8Albums test8LargeText test8SeveralVideos
           - group: trouble
             tests: test8SilentVideos test9FullPhone
+          - group: closing
+            tests: test8ManyJobs test9ClosingWhileItWorks
           # The oldest iOS the app runs on. Only the older machines still have a simulator for it.
           - group: ios18
             os: macos-15

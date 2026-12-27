@@ -780,6 +780,71 @@ final class PhotoChuteUITests: XCTestCase {
         app.buttons["closeShrinks"].tap()
     }
 
+    /// A list of two hundred stays quick, survives a restart, and is stopped at once.
+    func test8ManyJobs() {
+        app.terminate()
+        app.launchArguments = ["-resetProgress", "-full", "-manyJobs"]
+        app.launch()
+        func open() {
+            XCTAssertTrue(shrinks.waitForExistence(timeout: 30), app.debugDescription)
+            shrinks.tap()
+            let hint = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Your iPhone is full'")).firstMatch
+            XCTAssertTrue(hint.waitForExistence(timeout: 60), app.debugDescription)
+        }
+        open()
+        let overview = app.descendants(matching: .any)["shrinkOverview"].firstMatch
+        XCTAssertTrue(overview.label.contains("200"), overview.label)
+        snapshot("18-many")
+        for _ in 0..<4 { app.swipeUp(velocity: .fast) }
+        snapshot("18-many-scrolled")
+        app.terminate()
+        app.launchArguments = ["-full"]
+        app.launch()
+        open()
+        XCTAssertTrue(overview.label.contains("200"), overview.label)
+        app.buttons["stopShrinks"].tap()
+        XCTAssertTrue(app.buttons["confirmStop"].firstMatch.waitForExistence(timeout: 10), app.debugDescription)
+        app.buttons["confirmStop"].firstMatch.tap()
+        sleep(2)
+        XCTAssertFalse(app.buttons["stopShrinks"].exists)
+        XCTAssertFalse(app.descendants(matching: .any)["shrinkRow"].firstMatch.exists, app.debugDescription)
+        app.buttons["closeShrinks"].tap()
+    }
+
+    /// The app is closed again and again while it works, and once right after the copy was saved. In the end there is one copy.
+    func test9ClosingWhileItWorks() {
+        openVideos()
+        let clips = app.cells.matching(NSPredicate(format: "label BEGINSWITH 'Video, 0:03'"))
+        XCTAssertTrue(clips.firstMatch.waitForExistence(timeout: 20), app.debugDescription)
+        XCTAssertEqual(clips.count, 1)
+        app.buttons["select"].tap()
+        clips.firstMatch.tap()
+        app.buttons["shrinkSelected"].tap()
+        let choice = app.buttons["shrink-smaller"]
+        XCTAssertTrue(choice.waitForExistence(timeout: 90), app.debugDescription)
+        choice.tap()
+        XCTAssertTrue(shrinks.waitForExistence(timeout: 10), app.debugDescription)
+        app.terminate()
+        // The last start is the one that ends by itself, with the copy in the library.
+        app.launchArguments = []
+        app.launch()
+        sleep(3)
+        app.terminate()
+        app.launchArguments = ["-endAfterSaving"]
+        app.launch()
+        XCTAssertTrue(app.wait(for: .notRunning, timeout: 240), app.debugDescription)
+        app.launchArguments = []
+        app.launch()
+        XCTAssertTrue(app.buttons["recents"].waitForExistence(timeout: 30), app.debugDescription)
+        waitForShrinks("Finished")
+        XCTAssertEqual(number(in: chuteButton.label), 1, "The original")
+        openVideos()
+        XCTAssertTrue(clips.firstMatch.waitForExistence(timeout: 20), app.debugDescription)
+        sleep(3)
+        XCTAssertEqual(clips.count, 2, "Not a second copy")
+        snapshot("18-closed-while-saving")
+    }
+
     /// iOS never hands over a video. Nothing may wait forever, and what went wrong can be tried again, also after a restart.
     func test8SilentVideos() {
         app.terminate()

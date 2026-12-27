@@ -214,25 +214,32 @@ struct ScopeGrid: View {
     }
 
     private var chips: some View {
+        ScrollViewReader { reader in chips(reader) }
+            .dynamicTypeSize(...DynamicTypeSize.xLarge)
+            .frame(height: 52)
+    }
+
+    private func chips(_ reader: ScrollViewProxy) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 if scope.isAboutSize {
-                    Chip(text: "All", isOn: kind == nil) { kind = nil }
+                    Chip(text: "All", isOn: kind == nil) { kind = nil }.id("all")
                     ForEach(ShrinkState.Kind.allCases, id: \.self) { choice in
-                        Chip(text: choice.title, isOn: kind == choice) { kind = choice }
+                        Chip(text: choice.title, isOn: kind == choice) { kind = choice }.id(choice.rawValue)
                             .accessibilityIdentifier("filter-\(choice.rawValue)")
                     }
                 } else {
                     ForEach(choices) { choice in
-                        Chip(text: choice.title, isOn: part == choice) { part = choice }
+                        Chip(text: choice.title, isOn: part == choice) { part = choice }.id(choice.rawValue)
                             .accessibilityIdentifier("filter-\(choice.rawValue)")
                     }
                 }
             }
             .padding(.horizontal, 12)
         }
-        .dynamicTypeSize(...DynamicTypeSize.xLarge)
-        .frame(height: 52)
+        // The chosen one may be cut off at the edge.
+        .onChange(of: kind) { _, new in withAnimation { reader.scrollTo(new?.rawValue ?? "all", anchor: .center) } }
+        .onChange(of: part) { _, new in withAnimation { reader.scrollTo(new.rawValue, anchor: .center) } }
     }
 
     // MARK: Videos

@@ -161,6 +161,12 @@ final class ShrinkQueue: ObservableObject {
     /// Carries on with what was left when the app was closed. Call once the library is there.
     func restore() async {
         let defaults = UserDefaults.standard
+        #if DEBUG
+        if let model, CommandLine.arguments.contains("-manyJobs") {
+            let videos = model.items.filter { $0.info.kind == .video }
+            if !videos.isEmpty { add((0..<200).map { ShrinkJob(item: videos[$0 % videos.count], work: .video(.smaller, nil)) }) }
+        }
+        #endif
         if let left = Checkpoint.left {
             // The copy was saved, but the app ended before it took note. Making it again would leave two.
             if let model, let item = model.item(left.item), model.item(left.copy) != nil, !hasCopy(left.item, besides: left.replaces) {
@@ -582,6 +588,7 @@ final class ShrinkQueue: ObservableObject {
             checkpoint.copy = id
             checkpoint.store()
         }
+        Patience.endAfterSaving()
         let isQueued = await model?.addSmaller(
             asset.localIdentifier, before: before, after: after, copy: copy, replacing: job.replaces) ?? false
         if let copy { await VideoLibrary.copyNotes(from: asset.localIdentifier, to: copy) }
