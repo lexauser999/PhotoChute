@@ -170,10 +170,11 @@ private struct Reading: @unchecked Sendable {
     func pictures(in range: CMTimeRange?, step: Int = 1, like others: [Shown] = []) async throws -> [Shown] {
         let times = others.map(\.time)
         let stop = VideoShrinker.Flag()
+        let queue = DispatchQueue(label: "reading", qos: VideoShrinker.urgency)
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { done in
                 // Reading waits for the decoder, which must not hold up anything else.
-                DispatchQueue.global(qos: .utility).async { done.resume(with: Result { try read(range, step, times, stop) }) }
+                queue.async { done.resume(with: Result { try read(range, step, times, stop) }) }
             }
         } onCancel: { stop.set() }
     }

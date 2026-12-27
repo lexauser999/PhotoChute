@@ -290,12 +290,15 @@ enum VideoShrinker {
         }
     }
 
+    /// Quick while someone waits for it, and out of the way of everything else when it goes on behind the scenes.
+    static var urgency: DispatchQoS { Task.currentPriority >= .medium ? .userInitiated : .utility }
+
     /// Picture and sound each at their own pace, since the writer decides which one it needs next.
     private static func copy(
         _ pairs: [(AVAssetWriterInput, AVAssetReaderTrackOutput)], writer: AVAssetWriter, seconds: Double,
         stop: Flag, progress: @escaping @Sendable (Double) -> Void
     ) async {
-        let queues = pairs.indices.map { DispatchQueue(label: "shrink-\($0)", qos: .utility) }
+        let queues = pairs.indices.map { DispatchQueue(label: "shrink-\($0)", qos: urgency) }
         let watch = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "shrink-watch", qos: .utility))
         await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
             let open = OpenStreams(pairs.count) { done.resume() }

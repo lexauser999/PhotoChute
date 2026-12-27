@@ -341,7 +341,8 @@ final class ShrinkQueue: ObservableObject {
             self?.wasLeft = true
             self?.current?.task.cancel()
         }
-        current = (job.id, Task {
+        // Swiping comes first.
+        current = (job.id, Task(priority: Patience.isInHurry ? .userInitiated : .utility) {
             let result = await run(job)
             if case .waiting = result, UIApplication.shared.applicationState == .background {
                 hasStoppedOutside = true

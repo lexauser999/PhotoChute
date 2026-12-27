@@ -1,6 +1,6 @@
 # PhotoChute 1.9: features and design
 
-A full description of the app as it is today, written so that someone who has never seen the code can audit it. Section 11 lists the known limits, section 12 what comes next, section 13 what became of the last audit, and section 14 gives space for feedback. Features have numbers (R1, D4 …) so feedback can point at them.
+A full description of the app as it is today, written so that someone who has never seen the code can audit it. Section 11 lists the known limits, section 12 what comes next, section 13 what changed since 1.8, and section 14 gives space for feedback. Features have numbers (R1, D4 …) so feedback can point at them.
 
 | | |
 |---|---|
@@ -168,7 +168,7 @@ Open it from **···** or the size label in the item view, by holding a video i
 | S3c | Compare | Tap a finished one to switch between **Smaller** and **Original**. Zoom and the moment in the video stay the same. Always in full quality |
 | S3d | After leaving the app | **On trial, iOS 26 and later.** The work goes on after you leave, and iOS shows its progress on the Lock Screen. iOS may stop it at any time, and then the current video starts again when you come back. Can be switched off in the list. Hold the version number in Insights to read what iOS did |
 | S4 | The check at the end | The finished video has to have the full length, all of its tracks and a picture everywhere. Then **pictures from up to twelve places in it are compared with the original.** If it looks worse than promised, it is made once more with more room. If that doesn't help, or less than 15% would be saved, the copy is thrown away and the original stays |
-| S4b | When something goes wrong | Nothing changes, and a plain sentence says why. Failed ones stay in the list, also after a restart, until you tap **Try again** or remove them. If iOS doesn't hand over a video, it is asked once more, and then the next one goes on: after one minute of silence for a video on the iPhone, and two minutes without progress for one in iCloud |
+| S4b | When something goes wrong | Nothing changes, and a plain sentence says why. Failed ones stay in the list, also after a restart, until you tap **Try again** or remove them. If iOS doesn't hand over a video, it is asked once more, and then the next one goes on. No wait lasts longer than two minutes without a sign of life from iOS |
 | S4c | Full or hot iPhone | With a full iPhone the work waits: "Empty the trash to go on". It carries on by itself after that. If the phone is hot, the next one waits until it has cooled down |
 | S4d | Closed or changed in between | If the app is closed at the moment of saving, it recognises the copy next time instead of making a second one. If you edited the original in the meantime, nothing is saved. A video that is still being worked on can't be deleted |
 | S5 | Cinematic videos | Possible. The library keeps two versions of them, and the finished one, with the blur in it, is made smaller. **The focus can't be changed any more in the smaller one**, only in the original while you have it |
@@ -334,9 +334,10 @@ The app sends nothing to any server of its own. iOS itself may fetch originals f
 
 **Testing**
 
-- Automatic tests run on every change to the code: 62 checks of the logic (including a damaged save file, a backup from another iPhone, 50,000 made-up items, random mixtures of swiping and undo, and videos whose details must survive), and 15 walks through the real app: swiping, looking back, undo, starting over, continuing with what's left, filters, jumping, turning, zooming, making a video smaller, similar photos, albums, Live Photos, sharing, insights, the backup, the reminder before the 7 days end, large text and real deletion.
-- They use an iPhone simulator on iOS 27 with 20 items. The large view, compression and similar photos also run on iOS 26, and swiping, albums and media on iOS 18, the oldest version supported.
-- **Not tested automatically:** real cinematic videos, compressing with the app closed, the reminder arriving on a real iPhone, very large libraries, iCloud-only items, battery use, heat, bursts, real spatial sound, closing the app at the very moment a copy is saved, how good the choice of the best photo is on real pictures, and how a swipe feels in the hand.
+- Automatic tests run on every change to the code. TESTCOUNT
+- **Trouble is played through on purpose:** iOS that never hands over a video, iOS that only sends a small preview of a photo, a full iPhone, a damaged copy, a copy that turns out too bad, a list of 200 videos, stopping at any time, and closing the app again and again, also right after a copy was saved.
+- They use an iPhone simulator on iOS 27 with 21 items. The large view, compression and similar photos also run on iOS 26, and swiping, albums, media and the Videos page on iOS 18, the oldest version supported.
+- **Not tested automatically:** real cinematic videos, compressing with the app closed, the reminder arriving on a real iPhone, very large libraries, iCloud-only items, battery use, heat, bursts, real spatial sound, how good the choice of the best photo is on real pictures, and how a swipe feels in the hand.
 
 ---
 
@@ -344,9 +345,9 @@ The app sends nothing to any server of its own. iOS itself may fetch originals f
 
 | Idea | What it would do |
 |---|---|
-| Decide on compression with the app closed | Version 1.8 tries it out (S3d). What your iPhone reports decides whether it stays, gets better or goes |
+| Decide on compression with the app closed | On trial since 1.8 (S3d). What your iPhone reports decides whether it stays, gets better or goes. The hidden report behind the version number goes with it |
 | Backup by itself | Save the file regularly without asking. A free Apple ID can't use iCloud directly, so this needs a folder you choose once |
-| Your ideas | From using 1.8 |
+| Your ideas | From using 1.9 |
 
 **Left out on purpose**
 
@@ -362,49 +363,51 @@ The app sends nothing to any server of its own. iOS itself may fetch originals f
 
 ---
 
-## 13. What became of the last audit
+## 13. What changed in 1.9
 
-| Audit point | Result |
+**Compression**
+
+| Point | Result |
 |---|---|
-| Decided items show up again after Continue | Fixed. They are left out in both directions (D5b) |
-| Trash order, several at once | Done (C2, C2b) |
-| Backup of the progress | Done (I9) |
-| Reminder before the 7 days end | Done (I10) |
-| Compression with the app closed | On trial (S3d) |
-| Free space, month filter, month summary | Done (C2c, L8, D14) |
-| **My own find:** similar photos could stop at "Comparing 0 of …" on iOS 27 and never go on, because iOS sometimes doesn't answer a request for a photo | Every picture is asked for again after 8 and 20 seconds. If nothing comes at all, it says so and offers **Try again** |
-| **My own find:** *Keep Only the Photo* could stay at 0% on iOS 27 | Fixed. Seen on a simulated iPhone only |
-| **My own find:** a video whose request iOS never answers stayed without a picture | It is asked for once more after 12 seconds |
-| **My own find:** the year labels in Insights overlapped on iOS 27 | Fixed |
-| Hiding a photo in Photos made the app forget its decision | Fixed. Hidden items keep what you decided |
-| Audio Mix lost after making a video smaller | A likely cause was found and fixed: Photos needs a third track beside the two sound tracks, and that one was left behind. Please check it on a real recording |
-| A blurred face where no face is found could win as best photo | Fixed (M3) |
-| Similar photos in iCloud were tried again on every visit | Now once a day, or when you tap **Try now** (M1) |
-| Undo in similar photos lost what was ticked | Fixed (M2) |
-| Many Live Photos: no progress, no word about edits | Fixed (S1b, S1c) |
-| Failed jobs had no way to try again | Fixed (S4) |
-| Frame rate in Info could stay at "…" | Fixed. After 20 seconds it says Unknown |
-| Size in the trash was out of date after swapping items | Fixed |
-| Only older months were offered at the end | Fixed (D14) |
-| Undo of a burst leaves copies behind | Not the case. The frames are in the library already, and picking one only marks it |
-| Clean-up of old entries could empty everything | Not the case. It runs once per launch, never with limited access, and does nothing if a large part of the library seems to be missing |
-| A trashed item opened from a grid could vanish in the large view | Not the case. The item you opened always stays |
-| Emptying a trash with nothing left in it | Was handled already |
-| Film strip with a large library | Only draws what is on screen |
-| A failed job blocks its video | Not the case. It is released, and its temporary file is removed |
-| Progress is lost when the 7 days are over | Not the case. Only deleting the app does that. Installing it again over the old one keeps everything |
+| 720p looked too bad | Gone. The suggested choice keeps 4K |
+| One fixed setting for every video | Gone. Each video is tried first (S1), and you can look at the result before you decide (S1e) |
+| The finished copy was only checked for length, tracks and size | Its pictures are compared with the original too (S4) |
+| *Not made smaller* said nothing about whether it is worth it | New labels: lots to save, some to save, already compact (S7a) |
+| **Found while testing:** Apple's encoder wasted a lot of space at higher sizes | One of its settings was the reason. ENCODER |
+| One silent answer from iOS could block all compression | Time limits everywhere, one more try, and the next one goes on (S4b) |
+| Copies that saved only 5% were accepted | At least 15%, or nothing changes |
+| Failed ones disappeared with the list | They stay until you deal with them (S4b) |
+| A full iPhone made a long list fail one by one | It waits and carries on by itself (S4c) |
+| Technical error texts | Every one is a plain sentence |
+| 100 videos, 100 messages. No Stop all, no time left | One message, both added (S3b) |
+| Putting an original back left both versions | It asks (S8b) |
+| ProRes, subtitles and chapters were lost without a word | Warnings (S1g) |
+| A trimmed video still takes its full space | **Only what you see** (S1f) |
+| A copy made smaller twice said the size of the first copy | It remembers the first original |
+
+**The rest of the app**
+
+| Point | Result |
+|---|---|
+| A photo could stay on its blurry preview without a word | It asks again, and then says so (D13) |
+| Sharing could wait forever | Time limit, and Cancel really stops it |
+| The question about the last version might not appear while a page was closing | It waits until it can be seen. Nothing is deleted without an answer |
+| A backup file that can't be opened did nothing | A message (I9) |
+| This description promised that a copy is read back, and a two-minute limit, where that wasn't quite true | Both are true now (S4, S4b) |
+
+**Taken out:** *Smallest (720p)*, the tiles *Longest videos* and *Short videos*, *Videos over 100 MB*, the switch *Skip Kept Items*, and the card *Worth a look*. Their useful parts are on the Videos page and in the card with the years.
 
 ---
 
 ## 14. Questions for the next audit
 
-1. Make a video smaller, leave the app for a few minutes and come back. Then hold the version number in Insights and send what it says. That tells what iOS allowed.
-2. Make a cinematic video smaller. Does the copy look right, with the blur in it?
-3. After making a video with spatial sound smaller, does **Audio Mix** still appear in Photos?
-4. Switch on **Remind me a day before** at the end of Insights. Does the reminder arrive?
-5. Are the swipes smooth? The same report as in question 1 shows it, after about fifty swipes.
-6. Does "Save 120 MB" on the video tiles match what you get in the end?
-7. Is it clear that items you just kept can still be swiped back to, until you tap Continue the next time?
+1. Make a 4K video of your own smaller with **Smaller**. Can you see a difference on your iPhone if you don't zoom in?
+2. Does it take too long to try a video before the choices appear? About how long, and how long is the video?
+3. Is anything called *Already compact* where you would have wanted to save space, or the other way round?
+4. Hold the version number in Insights and send what it says. It tells what iOS allowed after leaving the app, how smooth the swipes are, and whether your iPhone's encoder takes the better setting.
+5. Make a cinematic video smaller. Does the copy look right, with the blur in it?
+6. After making a video with spatial sound smaller, does **Audio Mix** still appear in Photos?
+7. Did the reminder before the 7 days end arrive?
 
 | Feature no. | What you noticed | What you expected | How important (1–3) |
 |---|---|---|---|

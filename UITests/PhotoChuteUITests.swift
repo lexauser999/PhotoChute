@@ -8,7 +8,7 @@ final class PhotoChuteUITests: XCTestCase {
 
     override func setUp() {
         continueAfterFailure = false
-        app.launchArguments = ["-resetProgress"]
+        app.launchArguments = ["-hurry", "-resetProgress"]
         // Else iOS sends all its notes to the test's output, and on a slow machine the app waits for that.
         app.launchEnvironment["OS_ACTIVITY_MODE"] = "disable"
         app.launch()
@@ -92,7 +92,7 @@ final class PhotoChuteUITests: XCTestCase {
         app.buttons["queue"].tap()
         expect(3, chute: 1)
         app.terminate()
-        app.launchArguments = []
+        app.launchArguments = ["-hurry"]
         app.launch()
         openDeck("pick-All items")
         expect(1, chute: 1)
@@ -501,7 +501,7 @@ final class PhotoChuteUITests: XCTestCase {
         // Captions, keywords and stars can only be written since iOS 27.
         let hasNotes = ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27
         app.terminate()
-        app.launchArguments = ["-resetProgress", "-writeNotes"]
+        app.launchArguments = ["-hurry", "-resetProgress", "-writeNotes"]
         app.launch()
         XCTAssertTrue(app.buttons["recents"].waitForExistence(timeout: 30), app.debugDescription)
         sleep(2)
@@ -783,7 +783,7 @@ final class PhotoChuteUITests: XCTestCase {
     /// A list of two hundred stays quick, survives a restart, and is stopped at once.
     func test8ManyJobs() {
         app.terminate()
-        app.launchArguments = ["-resetProgress", "-full", "-manyJobs"]
+        app.launchArguments = ["-hurry", "-resetProgress", "-full", "-manyJobs"]
         app.launch()
         func open() {
             XCTAssertTrue(shrinks.waitForExistence(timeout: 30), app.debugDescription)
@@ -798,7 +798,7 @@ final class PhotoChuteUITests: XCTestCase {
         for _ in 0..<4 { app.swipeUp(velocity: .fast) }
         snapshot("18-many-scrolled")
         app.terminate()
-        app.launchArguments = ["-full"]
+        app.launchArguments = ["-hurry", "-full"]
         app.launch()
         open()
         XCTAssertTrue(overview.label.contains("200"), overview.label)
@@ -826,14 +826,14 @@ final class PhotoChuteUITests: XCTestCase {
         XCTAssertTrue(shrinks.waitForExistence(timeout: 10), app.debugDescription)
         app.terminate()
         // The last start is the one that ends by itself, with the copy in the library.
-        app.launchArguments = []
+        app.launchArguments = ["-hurry"]
         app.launch()
         sleep(3)
         app.terminate()
-        app.launchArguments = ["-endAfterSaving"]
+        app.launchArguments = ["-hurry", "-endAfterSaving"]
         app.launch()
         XCTAssertTrue(app.wait(for: .notRunning, timeout: 240), app.debugDescription)
-        app.launchArguments = []
+        app.launchArguments = ["-hurry"]
         app.launch()
         XCTAssertTrue(app.buttons["recents"].waitForExistence(timeout: 30), app.debugDescription)
         waitForShrinks("Finished")
@@ -848,7 +848,7 @@ final class PhotoChuteUITests: XCTestCase {
     /// iOS never hands over a video. Nothing may wait forever, and what went wrong can be tried again, also after a restart.
     func test8SilentVideos() {
         app.terminate()
-        app.launchArguments = ["-resetProgress", "-impatient", "-silentVideos", "99999"]
+        app.launchArguments = ["-hurry", "-resetProgress", "-impatient", "-silentVideos", "99999"]
         app.launch()
         openVideos()
         let clip = app.cells.matching(NSPredicate(format: "label BEGINSWITH 'Video, 0:03'")).firstMatch
@@ -875,7 +875,7 @@ final class PhotoChuteUITests: XCTestCase {
         app.terminate()
 
         // Still there after a restart, and now iOS answers.
-        app.launchArguments = []
+        app.launchArguments = ["-hurry"]
         app.launch()
         XCTAssertTrue(shrinks.waitForExistence(timeout: 30), app.debugDescription)
         shrinks.tap()
@@ -896,7 +896,7 @@ final class PhotoChuteUITests: XCTestCase {
     /// iOS only ever sends a small preview of a photo. That could pass for a blurry one, so it has to be said.
     func test8SilentPictures() {
         app.terminate()
-        app.launchArguments = ["-resetProgress", "-impatient", "-silentPictures", "99999"]
+        app.launchArguments = ["-hurry", "-resetProgress", "-impatient", "-silentPictures", "99999"]
         app.launch()
         openDeck("pick-All items")
         let retry = app.buttons["Couldn't load. Try again"].firstMatch
@@ -909,7 +909,7 @@ final class PhotoChuteUITests: XCTestCase {
     /// The iPhone is full. The work waits, says why, and goes on by itself once the trash was emptied.
     func test9FullPhone() {
         app.terminate()
-        app.launchArguments = ["-resetProgress", "-impatient", "-full"]
+        app.launchArguments = ["-hurry", "-resetProgress", "-impatient", "-full"]
         app.launch()
         openDeck("pick-All items")
         app.buttons["queue"].tap()
@@ -1033,7 +1033,7 @@ final class PhotoChuteUITests: XCTestCase {
     /// An app installed with a free Apple ID says so before it stops opening.
     func test8EndOfSignature() {
         app.terminate()
-        app.launchArguments = ["-resetProgress", "-signatureHours", "9"]
+        app.launchArguments = ["-hurry", "-resetProgress", "-signatureHours", "9"]
         app.launch()
         XCTAssertTrue(app.descendants(matching: .any)["signatureNotice"].firstMatch.waitForExistence(timeout: 30), app.debugDescription)
         snapshot("22-notice")
@@ -1137,7 +1137,7 @@ final class PhotoChuteUITests: XCTestCase {
     /// Nothing may be cut off or out of reach. Apple's own check only reports, since it also objects to matters of taste.
     func test8LargeText() throws {
         app.terminate()
-        app.launchArguments = ["-resetProgress", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXL"]
+        app.launchArguments = ["-hurry", "-resetProgress", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXL"]
         app.launch()
         XCTAssertTrue(app.buttons["recents"].waitForExistence(timeout: 30))
         func check(_ name: String) throws {
@@ -1244,13 +1244,11 @@ final class PhotoChuteUITests: XCTestCase {
     }
 
     private func waitForShrinks(_ value: String, line: UInt = #line) {
-        let deadline = Date().addingTimeInterval(240)
-        while Date() < deadline {
-            if shrinks.exists, shrinks.value as? String == value { return }
-            usleep(500_000)
-        }
+        // Without asking where it is, because it may be on its way just then.
+        let ring = app.buttons.matching(NSPredicate(format: "identifier == 'shrinks' AND value == %@", value)).firstMatch
+        if ring.waitForExistence(timeout: 300) { return }
         snapshot("stuck")
-        XCTFail("Not \(value) but \(String(describing: shrinks.value)): \(app.debugDescription)", line: line)
+        XCTFail("Not \(value): \(app.debugDescription)", line: line)
     }
 
     /// Date, time, name, length and place from the info sheet of the item on screen.

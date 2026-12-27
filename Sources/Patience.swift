@@ -49,6 +49,9 @@ enum Patience {
     static var isFull: Bool { lock.withLock { !hasRoom } }
     static func makeRoom() { lock.withLock { hasRoom = true } }
 
+    /// The Mac that runs the tests is so busy that hardly anything would be left for work behind the scenes.
+    static let isInHurry = CommandLine.arguments.contains("-hurry")
+
     /// As if iOS ended the app at the worst moment: the copy is in the library, but nobody took note of it.
     static func endAfterSaving() { if CommandLine.arguments.contains("-endAfterSaving") { exit(0) } }
     #else
@@ -56,5 +59,6 @@ enum Patience {
     enum Request { case videos, pictures }
     static func isSilent(_ request: Request) -> Bool { false }
     static func endAfterSaving() {}
+    static let isInHurry = false
     #endif
 }
