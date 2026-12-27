@@ -816,6 +816,40 @@ final class PhotoChuteUITests: XCTestCase {
         app.buttons["closeShrinks"].tap()
     }
 
+    /// A copy that version 1.8 made in 720p is made again from its original, and only the new one stays.
+    func test9OldCopies() {
+        app.terminate()
+        app.launchArguments = ["-hurry", "-resetProgress", "-oldCopy"]
+        app.launch()
+        openVideos()
+        let repair = app.buttons["repairCopies"]
+        XCTAssertTrue(repair.waitForExistence(timeout: 30), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["1 copy is only 720p"].exists, app.debugDescription)
+        XCTAssertEqual(number(in: chuteButton.label), 1, "The original")
+        let old = app.cells.matching(NSPredicate(format: "label BEGINSWITH 'Video, 0:03' AND value CONTAINS 'Made smaller'"))
+        XCTAssertTrue(old.firstMatch.waitForExistence(timeout: 20), app.debugDescription)
+        let count = app.cells.matching(identifier: "gridItem").count
+        snapshot("18-old-copy")
+        repair.tap()
+        waitForShrinks("Finished")
+        sleep(2)
+        snapshot("18-old-copy-better")
+        XCTAssertFalse(repair.exists, "Nothing is left to repair")
+        XCTAssertEqual(number(in: chuteButton.label), 2, "The original and the old copy")
+        XCTAssertEqual(app.cells.matching(identifier: "gridItem").count, count + 1, "One new copy")
+        let new = app.cells.matching(NSPredicate(
+            format: "label BEGINSWITH 'Video, 0:02' AND value CONTAINS 'Made smaller' AND NOT value CONTAINS[c] 'trash'"))
+        XCTAssertEqual(new.count, 1, app.debugDescription)
+        // Still so after a restart, and the new copy belongs to the original.
+        app.terminate()
+        app.launchArguments = ["-hurry"]
+        app.launch()
+        openVideos()
+        XCTAssertTrue(new.firstMatch.waitForExistence(timeout: 30), app.debugDescription)
+        XCTAssertFalse(repair.exists)
+        XCTAssertEqual(number(in: chuteButton.label), 2)
+    }
+
     /// The app is closed again and again while it works, and once right after the copy was saved. In the end there is one copy.
     func test9ClosingWhileItWorks() {
         // From here on it ends by itself as soon as a copy is in the library, however early that is.

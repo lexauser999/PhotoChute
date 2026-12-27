@@ -347,10 +347,10 @@ The app sends nothing to any server of its own. iOS itself may fetch originals f
 
 **Testing**
 
-- Automatic tests run on every change to the code. There are 87 for the logic and for real compression with Apple's encoder on a Mac, and 21 walks through the app on a simulator, by touch.
-- **Trouble is played through on purpose:** iOS that never hands over a video, iOS that only sends a small preview of a photo, a full iPhone, a damaged copy, a copy that turns out too bad, a list of 200 videos, stopping at any time, and closing the app again and again, also right after a copy was saved.
+- Automatic tests run on every change to the code. There are 87 for the logic and for real compression with Apple's encoder on a Mac, and 22 walks through the app on a simulator, by touch.
+- **Trouble is played through on purpose:** iOS that never hands over a video, iOS that only sends a small preview of a photo, a full iPhone, a damaged copy, a copy that turns out too bad, an old 720p copy that is made again, a list of 200 videos, stopping at any time, and closing the app again and again, also right after a copy was saved.
 - They use an iPhone simulator on iOS 27 with 21 items. The large view, compression and similar photos also run on iOS 26, and swiping, albums, media and the Videos page on iOS 18, the oldest version supported.
-- **Not tested automatically:** real cinematic videos, **Make Better** for old 720p copies (S8c), compressing with the app closed, the reminder arriving on a real iPhone, very large libraries, iCloud-only items, battery use, heat, bursts, real spatial sound, how good the choice of the best photo is on real pictures, and how a swipe feels in the hand.
+- **Not tested automatically:** real cinematic videos, compressing with the app closed, the reminder arriving on a real iPhone, very large libraries, iCloud-only items, battery use, heat, bursts, real spatial sound, how good the choice of the best photo is on real pictures, and how a swipe feels in the hand.
 
 ---
 

@@ -131,7 +131,7 @@ jobs:
           - group: new
             tests: test8Albums test8LargeText test8SeveralVideos
           - group: trouble
-            tests: test8SilentVideos test9FullPhone
+            tests: test8SilentVideos test9FullPhone test9OldCopies
           - group: closing
             tests: test8ManyJobs test9ClosingWhileItWorks
           # The oldest iOS the app runs on. Only the older machines still have a simulator for it.

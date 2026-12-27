@@ -232,6 +232,16 @@ final class GalleryModel: NSObject, ObservableObject {
             await load(await PhotoLibrary.fetch())
         }
         phase = .ready
+        #if DEBUG
+        // As version 1.8 left it: a copy in 720p, and the larger original in the trash.
+        if CommandLine.arguments.contains("-oldCopy") {
+            let videos = items.filter { $0.info.kind == .video }
+            func side(_ item: Item) -> Int { min(item.asset.pixelWidth, item.asset.pixelHeight) }
+            if let large = videos.first(where: { side($0) == 1440 }), let small = videos.first(where: { side($0) == 720 }) {
+                _ = await addSmaller(large.id, before: 2_400_000, after: 1_200_000, copy: small.id)
+            }
+        }
+        #endif
         await shrinks.restore()
         if loaded.recovered {
             Presenter.alert("Your saved progress couldn't be read, so the review starts from the beginning. No photos were deleted.")
