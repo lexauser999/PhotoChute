@@ -58,13 +58,13 @@ struct VideoTrial {
 
         var tried: [String: Tried] = [:]
         func attempt(_ plan: ShrinkPlan) async throws -> Tried {
-            let name = "\(plan.width)-\(plan.base)"
+            let name = "\(plan.width)-\(plan.quality.map { "q\($0)" } ?? "\(plan.base)")"
             if let old = tried[name] { return old }
             let url = folder.appendingPathComponent("piece-\(name).mov")
-            // Two or three tries are usual. It never runs backwards, and never claims to be done.
+            // Three to five tries are usual. It never runs backwards, and never claims to be done.
             let done = Double(tried.count)
             try await VideoShrinker.write(reel, facts: pieces, plan: plan, to: url, type: .mov, extras: .none) { value in
-                progress(1 - pow(0.7, done + 0.9 * value))
+                progress(1 - pow(0.75, done + 0.9 * value))
             }
             let after = try await Reading(AVURLAsset(url: url), grid: grid).pictures(in: nil, like: before)
             let new = Tried(
@@ -78,20 +78,54 @@ struct VideoTrial {
         var copies: [Goal: URL] = [:]
         func take(_ plan: ShrinkPlan) async throws {
             let result = try await attempt(plan)
-            choices.append(ShrinkCheck.Choice(goal: plan.goal, base: plan.base, score: result.score, rate: result.rate))
+            choices.append(ShrinkCheck.Choice(
+                goal: plan.goal, base: plan.base, score: result.score, rate: result.rate, quality: plan.quality))
             copies[plan.goal] = result.url
         }
-        // The softer one first, because the better one can't be below it.
-        for goal in [Goal.smaller, .best] where goals.contains(goal) {
-            let start = choices.last?.base ?? 0
-            let plans = ShrinkPlan.rungs.filter { $0 >= start }.compactMap { ShrinkPlan(goal, base: $0, facts: facts) }
-                .filter { $0.isWorthIt(for: facts) }
-            let least = try await ShrinkCheck.least(of: plans.map(\.base)) { base in
-                try await attempt(plans.first { $0.base == base }!).score >= Match.wanted(goal)
+        /// The smallest one that is good enough, if it saves enough. One that is too large already ends the search upwards.
+        func least(_ plans: [ShrinkPlan]) async throws -> ShrinkPlan? {
+            func isTooLarge(_ plan: ShrinkPlan) async throws -> Bool {
+                let rate = try await attempt(plan).rate
+                return ShrinkPlan(plan.goal, base: plan.base, facts: facts, rate: rate)?.isWorthIt(for: facts) != true
             }
-            if let plan = plans.first(where: { $0.base == least }) { try await take(plan) }
+            func isGood(_ plan: ShrinkPlan) async throws -> Bool { try await attempt(plan).score >= Match.wanted(plan.goal) }
+            let places = plans.indices.map(Double.init)
+            guard let place = try await ShrinkCheck.least(of: places, isGood: { place in
+                let plan = plans[Int(place)]
+                if try await isGood(plan) { return true }
+                return try await isTooLarge(plan)
+            }) else { return nil }
+            let plan = plans[Int(place)]
+            guard try await isGood(plan), try await !isTooLarge(plan) else { return nil }
+            return plan
         }
-        if goals.contains(.hd), let plan = ShrinkPlan(.hd, base: 3, facts: facts) { try await take(plan) }
+        var keepsQuality = VideoShrinker.canKeepQuality
+        // The softer one first, because the better one can't be below it.
+        var last: ShrinkPlan?
+        for goal in [Goal.smaller, .best] where goals.contains(goal) {
+            var plan: ShrinkPlan?
+            if keepsQuality, last == nil || last?.quality != nil {
+                let plans = ShrinkPlan.qualities.filter { $0 >= last?.quality ?? 0 }
+                    .compactMap { ShrinkPlan(goal, base: 3, quality: $0, facts: facts) }
+                do {
+                    plan = try await least(plans)
+                } catch {
+                    // Not every encoder that says it can really does.
+                    try Task.checkCancellation()
+                    keepsQuality = false
+                }
+            }
+            if plan == nil {
+                let plans = ShrinkPlan.rungs.filter { $0 >= (last?.quality == nil ? last?.base : nil) ?? 0 }
+                    .compactMap { ShrinkPlan(goal, base: $0, facts: facts) }.filter { $0.isWorthIt(for: facts) }
+                plan = try await least(plans)
+            }
+            // If this one could be seen, a better one would hardly save anything.
+            guard let plan else { break }
+            try await take(plan)
+            last = plan
+        }
+        if goals.contains(.hd), let plan = ShrinkPlan(.hd, base: 3, quality: keepsQuality ? 0.6 : nil, facts: facts) { try await take(plan) }
         for (_, old) in tried where !copies.values.contains(old.url) { try? FileManager.default.removeItem(at: old.url) }
         return VideoTrial(original: reel, copies: copies, check: ShrinkCheck(choices: choices))
     }

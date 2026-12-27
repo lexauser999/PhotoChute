@@ -139,14 +139,14 @@ enum VideoShrinker {
     /// The finished version of a cinematic video is an ordinary one, and must not claim to be anything else.
     private static func isCinematic(_ name: String?) -> Bool { name?.contains("cinematic") == true }
 
-    /// Usually the encoder gives plain parts of a picture more room. On real videos, copies of the same size looked
-    /// better without that, and above a certain size it took up to three times the space for the same quality.
-    static let canSpreadEvenly: Bool = {
+    /// Whether the encoder can keep to a quality instead of a number of bits. Hard scenes then get more room by themselves,
+    /// and on real videos most copies got smaller that way.
+    static let canKeepQuality: Bool = {
         var found: CFDictionary?
         let result = VTCopySupportedPropertyDictionaryForEncoder(
             width: 1920, height: 1080, codecType: kCMVideoCodecType_HEVC, encoderSpecification: nil,
             encoderIDOut: nil, supportedPropertiesOut: &found)
-        return result == noErr && (found as? [String: Any])?[kVTCompressionPropertyKey_SpatialAdaptiveQPLevel as String] != nil
+        return result == noErr && (found as? [String: Any])?[kVTCompressionPropertyKey_Quality as String] != nil
     }()
 
     static func write(
@@ -174,12 +174,15 @@ enum VideoShrinker {
         ])
         source.alwaysCopiesSampleData = false
         var compression: [String: Any] = [
-            AVVideoAverageBitRateKey: plan.bitrate,
             AVVideoExpectedSourceFrameRateKey: Int(max(1, facts.framesPerSecond.rounded())),
             AVVideoProfileLevelKey: isDeep
                 ? kVTProfileLevel_HEVC_Main10_AutoLevel as String : kVTProfileLevel_HEVC_Main_AutoLevel as String,
         ]
-        if canSpreadEvenly { compression[kVTCompressionPropertyKey_SpatialAdaptiveQPLevel as String] = kVTQPModulationLevel_Disable }
+        if let quality = plan.quality {
+            compression[kVTCompressionPropertyKey_Quality as String] = quality
+        } else {
+            compression[AVVideoAverageBitRateKey] = plan.bitrate
+        }
         var settings: [String: Any] = [
             AVVideoCodecKey: AVVideoCodecType.hevc,
             AVVideoWidthKey: plan.width,

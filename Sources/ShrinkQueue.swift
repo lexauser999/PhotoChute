@@ -518,7 +518,8 @@ final class ShrinkQueue: ObservableObject {
             if choice == nil, goal == .smaller { model?.videos.setCheck(trial.check, for: job.item) }
         }
         guard let choice else { throw VideoShrinker.Failure.visible }
-        guard let plan = ShrinkPlan(goal, base: choice.base, facts: facts, rate: choice.rate, score: choice.score),
+        guard let plan = ShrinkPlan(
+            goal, base: choice.base, quality: choice.quality, facts: facts, rate: choice.rate, score: choice.score),
               plan.isWorthIt(for: facts) else { throw VideoShrinker.Failure.notSmaller }
 
         let name = await Aside.run { VideoLibrary.name(of: asset) }

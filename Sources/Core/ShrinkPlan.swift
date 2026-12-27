@@ -62,6 +62,8 @@ struct ShrinkPlan: Equatable, Identifiable {
     static let usualLoad = 1920.0 * 1080 * 30
     /// Millions of bits each second for that, from hardly any to more than most videos need.
     static let rungs = [1.1, 1.6, 2.2, 3.0, 4.0, 5.5, 7.5, 10]
+    /// The other way, if the encoder can: the same quality everywhere, and as much room as that takes.
+    static let qualities = [0.3, 0.35, 0.4, 0.45, 0.5, 0.55, 0.6, 0.65, 0.7, 0.75, 0.8]
     /// Less than this isn't worth a new file.
     static let leastSaving = 0.15
 
@@ -71,6 +73,8 @@ struct ShrinkPlan: Equatable, Identifiable {
     /// The step it stands on, whatever the size and number of frames.
     let base: Double
     let bitrate: Int
+    /// If the encoder is to keep to a quality instead of a number of bits.
+    let quality: Double?
     /// How much of the file the copy will take. An estimate until a part of the video was tried.
     let bytes: Int64
     /// How well the tried part matched the original. Nil if nobody has looked.
@@ -81,7 +85,7 @@ struct ShrinkPlan: Equatable, Identifiable {
     var least: Double? { score.map { Match.least(goal, tried: $0) } }
 
     /// `rate` is what the tried part really took, in bits per second.
-    init?(_ goal: Goal, base: Double, facts: VideoFacts, rate: Double? = nil, score: Double? = nil) {
+    init?(_ goal: Goal, base: Double, quality: Double? = nil, facts: VideoFacts, rate: Double? = nil, score: Double? = nil) {
         guard facts.isUsable else { return nil }
         // Only for videos that get noticeably smaller by it.
         if goal == .hd, facts.shortSide < 1300 { return nil }
@@ -95,6 +99,7 @@ struct ShrinkPlan: Equatable, Identifiable {
         self.goal = goal
         self.base = base
         self.bitrate = Int(bitrate)
+        self.quality = quality
         self.score = score
         bytes = Int64(((rate ?? bitrate) + facts.otherRate) * facts.seconds / 8)
     }
@@ -104,6 +109,12 @@ struct ShrinkPlan: Equatable, Identifiable {
 
     /// The same with a little more room, if that still saves enough.
     func better(for facts: VideoFacts) -> ShrinkPlan? {
+        if let quality {
+            guard let next = Self.qualities.first(where: { $0 > quality + 0.01 }) else { return nil }
+            // On real videos, each of these steps took about that much more.
+            return ShrinkPlan(goal, base: base, quality: next, facts: facts, rate: pictureRate(facts) * 1.4, score: score)
+                .flatMap { $0.isWorthIt(for: facts) ? $0 : nil }
+        }
         guard let next = Self.rungs.first(where: { $0 > base * 1.05 }) else { return nil }
         let rate = pictureRate(facts) * pow(next / base, 0.9)
         return ShrinkPlan(goal, base: next, facts: facts, rate: rate, score: score).flatMap { $0.isWorthIt(for: facts) ? $0 : nil }
@@ -138,6 +149,7 @@ struct ShrinkCheck: Codable, Equatable {
         let score: Double
         /// What the pieces took, in bits per second.
         let rate: Double
+        var quality: Double?
     }
 
     /// Empty if even the gentlest way could be seen.
@@ -146,7 +158,7 @@ struct ShrinkCheck: Codable, Equatable {
     func plans(for facts: VideoFacts) -> [ShrinkPlan] {
         ShrinkPlan.worthwhile(Goal.allCases.compactMap { goal in
             choices.first { $0.goal == goal }.flatMap {
-                ShrinkPlan(goal, base: $0.base, facts: facts, rate: $0.rate, score: $0.score)
+                ShrinkPlan(goal, base: $0.base, quality: $0.quality, facts: facts, rate: $0.rate, score: $0.score)
             }
         }, for: facts)
     }

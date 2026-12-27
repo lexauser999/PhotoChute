@@ -964,6 +964,34 @@ final class ShrinkStateTests: XCTestCase {
     }
 }
 
+final class QualityStepTests: XCTestCase {
+    private let facts = VideoFacts(width: 3840, height: 2160, framesPerSecond: 30, seconds: 60, bytes: 200_000_000)
+
+    /// Keeping to a quality says nothing about the size, so that always comes from the tried pieces.
+    func testMoreRoom() throws {
+        let plan = try XCTUnwrap(ShrinkPlan(.smaller, base: 3, quality: 0.5, facts: facts, rate: 8_000_000, score: 0.92))
+        XCTAssertEqual(plan.bytes, 60_000_000)
+        let better = try XCTUnwrap(plan.better(for: facts))
+        XCTAssertEqual(better.quality, 0.55)
+        XCTAssertEqual(Double(better.bytes), 84_000_000, accuracy: 10)
+        XCTAssertEqual(better.least, plan.least)
+        let large = try XCTUnwrap(ShrinkPlan(.best, base: 3, quality: 0.6, facts: facts, rate: 19_000_000, score: 0.95))
+        XCTAssertNil(large.better(for: facts), "It wouldn't save enough")
+        let last = try XCTUnwrap(ShrinkPlan(.best, base: 3, quality: ShrinkPlan.qualities.last, facts: facts, rate: 1_000_000))
+        XCTAssertNil(last.better(for: facts))
+    }
+
+    func testRemembering() throws {
+        let check = ShrinkCheck(choices: [
+            .init(goal: .smaller, base: 3, score: 0.92, rate: 8_000_000, quality: 0.5), .init(goal: .best, base: 5.5, score: 0.95, rate: 12_000_000)])
+        let again = try JSONDecoder().decode(ShrinkCheck.self, from: JSONEncoder().encode(check))
+        XCTAssertEqual(again, check)
+        let plans = again.plans(for: facts)
+        XCTAssertEqual(plans.first { $0.goal == .smaller }?.quality, 0.5)
+        XCTAssertNil(try XCTUnwrap(plans.first { $0.goal == .best }).quality)
+    }
+}
+
 final class MatchTests: XCTestCase {
     private let size = Match.Size(width: 960, height: 540)
 
@@ -995,7 +1023,8 @@ final class MatchTests: XCTestCase {
         var random = SeededGenerator(seed: 1)
         let noise = (0..<size.width * size.height).map { _ in Float.random(in: -9...9, using: &random) }
         XCTAssertLessThan(Match.score(original, picture { $0 + noise[$1] }), 0.95)
-        XCTAssertLessThan(Match.score(original, picture(seed: 2)), 0.5, "Another picture")
+        // It has as much detail, but in the wrong places.
+        XCTAssertLessThan(Match.score(original, picture(seed: 2)), 0.7, "Another picture")
         XCTAssertEqual(Match.score(original, Match.Picture(size: .init(width: 480, height: 270), values: [])), 0)
     }
 
@@ -1062,12 +1091,12 @@ final class MatchTests: XCTestCase {
     }
 
     func testPromises() {
-        XCTAssertEqual(Look(score: 0.99), .same)
-        XCTAssertEqual(Look(score: 0.973), .slightlySofter)
-        XCTAssertEqual(Look(score: 0.95), .softer)
+        XCTAssertEqual(Look(score: 0.96), .same)
+        XCTAssertEqual(Look(score: 0.92), .slightlySofter)
+        XCTAssertEqual(Look(score: 0.88), .softer)
         XCTAssertGreaterThan(Match.wanted(.best), Match.wanted(.smaller))
         for goal in Goal.allCases {
-            for score in [0.9, 0.96, 0.975, 1] { XCTAssertLessThan(Match.least(goal, tried: score), score) }
+            for score in [0.8, 0.9, 0.93, 1] { XCTAssertLessThan(Match.least(goal, tried: score), score) }
         }
         XCTAssertGreaterThan(Match.least(.best, tried: 0.999), Match.slightlySofter, "It must not become visibly softer")
     }

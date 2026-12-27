@@ -380,7 +380,7 @@ struct InsightsView: View {
             .onLongPressGesture {
                 let notes = BackgroundWork.shared.notes
                 Presenter.alert(FrameLog.shared.report
-                    + "\n\nEven encoding: \(VideoShrinker.canSpreadEvenly ? "yes" : "no")"
+                    + "\n\nThe encoder can keep to a quality: \(VideoShrinker.canKeepQuality ? "yes" : "no")"
                     + (notes.isEmpty ? "" : "\n\nMaking videos smaller after leaving the app:\n" + notes.joined(separator: "\n")))
             }
             .accessibilityIdentifier("version")

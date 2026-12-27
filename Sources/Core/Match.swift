@@ -1,14 +1,15 @@
 import Foundation
 
-/// Compares pictures of a smaller copy with the original, the way an eye would: by the parts of a picture that suffered most.
+/// Compares pictures of a smaller copy with the original, the way an eye would: by how much of the detail is still there,
+/// and by how much of it is in the right place.
 ///
-/// The measure is called structural similarity. Of the measures tried on copies of real videos, made by two encoders,
-/// the average of the weakest parts agreed best with VMAF, which was made from the opinions of many people.
+/// Of the measures tried on 638 copies of 24 real videos, this mixture agreed best with VMAF, which was made from the
+/// opinions of many people.
 enum Match {
     /// From here on, people don't see a difference next to each other.
-    static let same = 0.978
+    static let same = 0.945
     /// From here on, they only see it when they look for it.
-    static let slightlySofter = 0.97
+    static let slightlySofter = 0.909
     /// Fine enough to notice when something gets softer. Noise is finer than that, and nobody misses it.
     private static let lines = 540.0
 
@@ -127,7 +128,11 @@ enum Match {
                 }
             }
         }
-        var scores = [Float](repeating: 0, count: (rows - 1) * (columns - 1))
+        /// What an eye doesn't notice anyway.
+        let noise = 2.0
+        var (strength, allStrength) = (0.0, 0.0)
+        var (shape, allShape) = (0.0, 0.0)
+        var light = 0.0
         for row in 0..<rows - 1 {
             for column in 0..<columns - 1 {
                 let place = row * columns + column
@@ -139,20 +144,32 @@ enum Match {
                 let before: Double = max(0, sums[2] - x * x)
                 let after: Double = max(0, sums[3] - y * y)
                 let shared: Double = sums[4] - x * y
-                // The usual constants, which keep it steady where there is hardly anything to see.
-                let light: Double = (2 * x * y + 6.5025) / (x * x + y * y + 6.5025)
-                let shape: Double = (2 * shared + 58.5225) / (before + after + 58.5225)
-                scores[row * (columns - 1) + column] = Float(light * shape)
+                strength += min(before, after)
+                allStrength += before
+                let gain: Double = before < 0.01 ? 0 : max(0, shared / (before + 0.001))
+                let added: Double = max(0.001, after - gain * shared)
+                shape += log2(1 + gain * gain * before / (added + noise))
+                allShape += log2(1 + before / noise)
+                let brightness: Double = 2 * x * y + 6.5
+                light += brightness / (x * x + y * y + 6.5)
             }
         }
-        // An eye goes to what is wrong. So the weakest twentieth of the picture counts, and not the average.
-        scores.sort()
-        return max(0, Double(scores[(scores.count - 1) / 20]))
+        // A clear sky or a dark room has no detail to lose, so there the brightness decides.
+        let count = Double((rows - 1) * (columns - 1))
+        let few = 0.02 * count
+        let kept = 0.85 * (strength + few) / (allStrength + few) + 0.15 * (shape + few) / (allShape + few)
+        return min(1, kept) * (light / count)
     }
 
-    /// For many pictures.
+    /// For many pictures. The average counts, but if one in ten is much worse than that, those do.
     static func score(_ pairs: [(Picture, Picture)]) -> Double {
-        pairs.isEmpty ? 0 : pairs.reduce(0) { $0 + score($1.0, $1.1) } / Double(pairs.count)
+        let scores = pairs.map { score($0.0, $0.1) }.sorted()
+        guard let first = scores.first else { return 0 }
+        let mean = scores.reduce(0, +) / Double(scores.count)
+        let place = 0.1 * Double(scores.count - 1)
+        let index = Int(place)
+        let weak = index + 1 < scores.count ? scores[index] + (place - Double(index)) * (scores[index + 1] - scores[index]) : first
+        return min(mean, weak + 0.04)
     }
 
     /// What a way of making a video smaller has to reach to be offered. 1080p is offered as it is, with a word on how it looks.
@@ -166,7 +183,7 @@ enum Match {
 
     /// What the finished copy has to reach. Other moments than the tried ones can come out a little differently.
     static func least(_ goal: Goal, tried: Double) -> Double {
-        goal == .hd ? tried - 0.02 : min(tried, wanted(goal)) - 0.004
+        goal == .hd ? tried - 0.03 : min(tried, wanted(goal)) - 0.01
     }
 }
 

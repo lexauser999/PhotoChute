@@ -1,5 +1,4 @@
 import AVFoundation
-import VideoToolbox
 import XCTest
 @testable import ReviewCore
 
@@ -61,8 +60,8 @@ final class VideoTrialTests: XCTestCase {
                 let piece = try XCTUnwrap(trial.copies[choice.goal])
                 XCTAssertGreaterThan(size(piece), 0)
             }
-            let bases = trial.check.choices.filter { $0.goal != .hd }.map(\.base)
-            XCTAssertEqual(bases, bases.sorted(), "Best quality never has less room than smaller")
+            let rates = trial.check.choices.filter { $0.goal != .hd }.map(\.rate)
+            XCTAssertEqual(rates, rates.sorted(), "Best quality never has less room than smaller")
             XCTAssertNil(trial.check.choices.first { $0.goal == .hd }, "It isn't larger than 1080p")
             XCTAssertEqual(files.count, Set(trial.copies.values).count, "What isn't offered is thrown away")
             XCTAssertLessThan(seen.values.max() ?? 0, 1)
@@ -192,23 +191,23 @@ final class CalibrationTests: XCTestCase {
         let folder = URL(fileURLWithPath: path)
         let clips = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
             .filter { $0.lastPathComponent.hasPrefix("clip-") }.sorted { $0.path < $1.path }
-        XCTAssertTrue(VideoShrinker.canSpreadEvenly)
+        XCTAssertTrue(VideoShrinker.canKeepQuality)
         for clip in clips {
             let name = clip.deletingPathExtension().lastPathComponent
             let asset = AVURLAsset(url: clip)
             let bytes = (try FileManager.default.attributesOfItem(atPath: clip.path)[.size] as? Int64) ?? 0
             let facts = try await VideoShrinker.facts(of: asset, bytes: bytes)
             func measure(_ plan: ShrinkPlan, _ kind: String) async throws {
-                let copy = folder.appendingPathComponent("copy_\(name)_\(kind)_\(plan.base).mov")
+                let copy = folder.appendingPathComponent("copy_\(name)_\(kind)_\(plan.quality ?? plan.base).mov")
                 try await VideoShrinker.write(asset, facts: facts, plan: plan, to: copy, type: .mov, extras: .all) { _ in }
                 let size = (try FileManager.default.attributesOfItem(atPath: copy.path)[.size] as? Int64) ?? 0
                 let score = try await VideoTrial.score(AVURLAsset(url: copy), of: asset, facts: facts)
-                print("WHOLE", name, kind, plan.base, String(format: "%.4f", score), Double(size) / Double(bytes))
+                print("WHOLE", name, kind, plan.quality ?? plan.base, String(format: "%.4f", score), Double(size) / Double(bytes))
             }
-            for base in ShrinkPlan.rungs {
-                if let plan = ShrinkPlan(.smaller, base: base, facts: facts) { try await measure(plan, "same") }
+            for quality in ShrinkPlan.qualities {
+                if let plan = ShrinkPlan(.smaller, base: quality, quality: quality, facts: facts) { try await measure(plan, "same") }
             }
-            if let plan = ShrinkPlan(.hd, base: 3, facts: facts) { try await measure(plan, "hd") }
+            if let plan = ShrinkPlan(.hd, base: 0.6, quality: 0.6, facts: facts) { try await measure(plan, "hd") }
             let pieces = folder.appendingPathComponent("pieces-\(name)")
             try FileManager.default.createDirectory(at: pieces, withIntermediateDirectories: true)
             let start = Date()
@@ -216,74 +215,17 @@ final class CalibrationTests: XCTestCase {
             print("TRIAL", name, String(format: "%.1f s", Date().timeIntervalSince(start)), facts.width, facts.height, facts.seconds, bytes)
             for plan in trial.check.plans(for: facts) {
                 let start = Date()
-                let copy = folder.appendingPathComponent("made_\(name)_\(plan.goal.rawValue)_\(plan.base).mov")
+                let copy = folder.appendingPathComponent("made_\(name)_\(plan.goal.rawValue)_\(plan.quality ?? plan.base).mov")
                 do {
                     let used = try await VideoShrinker.make(asset, facts: facts, plan: plan, to: copy, type: .mov, date: nil) { _ in }
                     let score = try await VideoTrial.score(AVURLAsset(url: copy), of: asset, facts: facts)
                     let size = (try FileManager.default.attributesOfItem(atPath: copy.path)[.size] as? Int64) ?? 0
-                    print("MADE", name, plan.goal.rawValue, plan.base, used.base, String(format: "%.4f %.4f", plan.score ?? 0, score),
+                    print("MADE", name, plan.goal.rawValue, plan.quality ?? plan.base, used.quality ?? used.base, String(format: "%.4f %.4f", plan.score ?? 0, score),
                           Double(plan.bytes) / Double(bytes), Double(size) / Double(bytes), String(format: "%.1f s", Date().timeIntervalSince(start)))
                 } catch {
-                    print("MADE", name, plan.goal.rawValue, plan.base, "failed", error)
+                    print("MADE", name, plan.goal.rawValue, plan.quality ?? plan.base, "failed", error)
                 }
             }
         }
-    }
-
-    /// What other settings of the encoder would bring.
-    func testOtherSettings() async throws {
-        guard let path = ProcessInfo.processInfo.environment["SETTINGS"] else { throw XCTSkip("Only when asked for") }
-        let folder = URL(fileURLWithPath: path)
-        let clips = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
-            .filter { $0.lastPathComponent.hasPrefix("clip-") }.sorted { $0.path < $1.path }
-        for clip in clips {
-            let name = clip.deletingPathExtension().lastPathComponent
-            let asset = AVURLAsset(url: clip)
-            let facts = try await VideoShrinker.facts(of: asset, bytes: 1)
-            func measure(_ kind: String, _ base: Double, _ properties: [String: Any]) async throws {
-                let copy = folder.appendingPathComponent("copy_\(name)_\(kind)_\(base).mov")
-                try await encode(asset, facts, properties, to: copy)
-                let score = try await VideoTrial.score(AVURLAsset(url: copy), of: asset, facts: facts)
-                print("SETTING", name, kind, base, String(format: "%.4f", score))
-            }
-            for base in [1.4, 1.9, 2.2, 3, 4, 5.5] {
-                let rate = ShrinkPlan(.smaller, base: base, facts: facts)!.bitrate
-                try await measure("usual", base, [AVVideoAverageBitRateKey: rate])
-                try await measure("even", base, [
-                    AVVideoAverageBitRateKey: rate, kVTCompressionPropertyKey_SpatialAdaptiveQPLevel as String: kVTQPModulationLevel_Disable,
-                ])
-            }
-            for quality in [0.3, 0.4, 0.5, 0.6, 0.7] {
-                try await measure("quality", quality, [kVTCompressionPropertyKey_Quality as String: quality])
-            }
-        }
-    }
-
-    private func encode(_ asset: AVAsset, _ facts: VideoFacts, _ properties: [String: Any], to url: URL) async throws {
-        let track = try await asset.loadTracks(withMediaType: .video)[0]
-        let reader = try AVAssetReader(asset: asset)
-        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
-            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
-        ])
-        reader.add(output)
-        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
-        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
-            AVVideoCodecKey: AVVideoCodecType.hevc, AVVideoWidthKey: facts.width, AVVideoHeightKey: facts.height,
-            AVVideoCompressionPropertiesKey: properties.merging([
-                AVVideoExpectedSourceFrameRateKey: Int(facts.framesPerSecond.rounded()),
-                AVVideoProfileLevelKey: kVTProfileLevel_HEVC_Main_AutoLevel as String,
-            ]) { first, _ in first },
-        ])
-        writer.add(input)
-        XCTAssertTrue(reader.startReading())
-        XCTAssertTrue(writer.startWriting(), "\(String(describing: writer.error))")
-        writer.startSession(atSourceTime: .zero)
-        while let sample = output.copyNextSampleBuffer() {
-            while !input.isReadyForMoreMediaData { try await Task.sleep(nanoseconds: 1_000_000) }
-            guard input.append(sample) else { break }
-        }
-        input.markAsFinished()
-        await writer.finishWriting()
-        XCTAssertEqual(writer.status, .completed, "\(String(describing: writer.error))")
     }
 }
