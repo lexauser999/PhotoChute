@@ -267,7 +267,17 @@ struct SimilarView: View {
                         text: "Photos that look alike and were taken within a minute show up here.", color: .kept)
                 }
                 ForEach(groups) { row($0) }
-                if finder.unread > 0, finder.progress == nil {
+                if finder.isStuck, finder.progress == nil {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("iOS isn't handing over your photos right now, so not all of them could be compared. If trying again doesn't help, reopen PhotoChute.")
+                            .font(.footnote).foregroundColor(.subdued)
+                        Button { finder.retry() } label: {
+                            Text("Try again").font(.subheadline.weight(.semibold)).padding(.horizontal, 16).frame(minHeight: 44)
+                        }
+                        .buttonStyle(TileButtonStyle(radius: 22))
+                        .accessibilityIdentifier("similarStuck")
+                    }
+                } else if finder.unread > 0, finder.progress == nil {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("\(finder.unread == 1 ? "1 photo" : "\(finder.unread.formatted()) photos") couldn't be compared, probably because only a small version is on this iPhone. The rest is in iCloud. They are tried again after a day.")
                             .font(.footnote.monospacedDigit()).foregroundColor(.subdued)

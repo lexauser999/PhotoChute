@@ -121,6 +121,7 @@ final class MediaController: ObservableObject {
     private let liveView = PHLivePhotoView()
     private weak var host: UIView?
     private var liveRequest: PHImageRequestID?
+    private var isLiveArriving = false
     private var timeObserver: Any?
     private var endObserver: NSObjectProtocol?
     private var readyObserver: NSKeyValueObservation?
@@ -253,17 +254,31 @@ final class MediaController: ObservableObject {
 
     // MARK: Live Photos
 
-    private func loadLive(_ item: Item) {
+    private func loadLive(_ item: Item, isSecondTime: Bool = false) {
         guard let host else { return }
         let current = token
         let options = PHLivePhotoRequestOptions()
         options.isNetworkAccessAllowed = true
+        options.progressHandler = { [weak self] _, _, _, _ in
+            DispatchQueue.main.async { if let self, self.token == current { self.isLiveArriving = true } }
+        }
+        isLiveArriving = false
+        if !isSecondTime {
+            // iOS sometimes never answers. Asking once more helps then.
+            Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 12_000_000_000)
+                guard let self, self.token == current, self.phase == .loading(nil), !self.isLiveArriving else { return }
+                if let old = self.liveRequest { PHImageManager.default().cancelImageRequest(old) }
+                self.loadLive(item, isSecondTime: true)
+            }
+        }
         let scale = host.traitCollection.displayScale
         let pixels = CGSize(width: host.bounds.width * scale, height: host.bounds.height * scale)
         phase = .loading(nil)
         liveRequest = PHImageManager.default().requestLivePhoto(
             for: item.asset, targetSize: pixels, contentMode: .aspectFit, options: options
         ) { [weak self] live, info in
+            guard info?[PHLivePhotoInfoCancelledKey] as? Bool != true else { return }
             let isDraft = info?[PHLivePhotoInfoIsDegradedKey] as? Bool ?? false
             DispatchQueue.main.async {
                 guard let self, self.token == current, !isDraft else { return }

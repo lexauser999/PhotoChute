@@ -86,7 +86,7 @@ struct FilmStrip: UIViewRepresentable {
 
     fileprivate final class Cell: UICollectionViewCell {
         private let picture = UIImageView()
-        private var request: PHImageRequestID?
+        private var request: PictureRequest?
         private var id: String?
 
         override init(frame: CGRect) {
@@ -110,11 +110,13 @@ struct FilmStrip: UIViewRepresentable {
             cancel()
             id = item.id
             accessibilityLabel = item.spoken
-            request = Thumbnails.manager.requestImage(
-                for: item.asset, targetSize: CGSize(width: 150, height: 150), contentMode: .aspectFill, options: Thumbnails.options
+            request = PictureRequest(
+                item.asset, size: CGSize(width: 150, height: 150), mode: .aspectFill,
+                options: Thumbnails.options, manager: Thumbnails.manager
             ) { [weak self] image, _ in
                 if let self, self.id == item.id, let image { self.picture.image = image }
             }
+            request?.start()
         }
 
         override func prepareForReuse() {
@@ -124,7 +126,7 @@ struct FilmStrip: UIViewRepresentable {
         }
 
         private func cancel() {
-            if let request { Thumbnails.manager.cancelImageRequest(request) }
+            request?.cancel()
             request = nil
             id = nil
         }

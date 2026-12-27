@@ -41,8 +41,11 @@ final class SignatureWatch: ObservableObject {
         // Right away, so the switch doesn't jump back while iOS asks.
         isReminding = isOn
         if isOn {
+            // Green alone would look as if it was settled.
+            note = "Waiting for iOS to allow notifications…"
             guard (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])) == true else {
                 isReminding = false
+                note = nil
                 Presenter.alert("Notifications are off for PhotoChute. You can allow them in the Settings app.")
                 return
             }

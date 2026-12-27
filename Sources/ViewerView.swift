@@ -330,7 +330,7 @@ private final class PageController: UIViewController {
     var isZoomed: Bool { zoom.zoomScale > 1.01 }
 
     private let zoom: ZoomScrollView
-    private var requests: [PHImageRequestID] = []
+    private var requests: [PictureRequest] = []
     private var bestWidth: CGFloat = 0
     private var isSharp = false
     private let note = UIButton(configuration: .filled())
@@ -410,7 +410,7 @@ private final class PageController: UIViewController {
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
-        requests.forEach { PHImageManager.default().cancelImageRequest($0) }
+        requests.forEach { $0.cancel() }
         requests = []
         zoom.show(nil)
         if isSharp {
@@ -423,25 +423,27 @@ private final class PageController: UIViewController {
     private func request(side: CGFloat) {
         let options = PHImageRequestOptions()
         options.isNetworkAccessAllowed = true
-        requests.append(PHImageManager.default().requestImage(
-            for: item.asset, targetSize: CGSize(width: side, height: side), contentMode: .aspectFit, options: options
+        let request = PictureRequest(
+            item.asset, size: CGSize(width: side, height: side), mode: .aspectFit, options: options
         ) { [weak self] image, info in
-            guard let self, info?[PHImageCancelledKey] as? Bool != true else { return }
-            let isDraft = info?[PHImageResultIsDegradedKey] as? Bool == true
+            guard let self else { return }
+            let isDraft = info[PHImageResultIsDegradedKey] as? Bool == true
             // The player tells about a video.
             if self.item.info.kind != .video {
                 self.hasFailed = !isDraft && image == nil
                 if self.hasFailed {
                     self.say("Couldn't load the full photo. Try again", canRetry: true)
                 } else {
-                    self.say(isDraft && info?[PHImageResultIsInCloudKey] as? Bool == true ? "Loading the full photo from iCloud…" : nil)
+                    self.say(isDraft && info[PHImageResultIsInCloudKey] as? Bool == true ? "Loading the full photo from iCloud…" : nil)
                 }
             }
             // A late small image must not replace a sharp one.
             guard let image, image.size.width * image.scale >= self.bestWidth else { return }
             self.bestWidth = image.size.width * image.scale
             self.zoom.imageView.image = image
-        })
+        }
+        requests.append(request)
+        request.start()
     }
 }
 

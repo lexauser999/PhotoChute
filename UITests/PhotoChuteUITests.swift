@@ -605,7 +605,15 @@ final class PhotoChuteUITests: XCTestCase {
     func test8SimilarPhotos() {
         openPick("pick-Similar photos")
         let groups = app.buttons.matching(identifier: "similarGroup")
-        XCTAssertTrue(groups.firstMatch.waitForExistence(timeout: 90), app.debugDescription)
+        // iOS sometimes stops answering for a while. The app has to notice that and get on afterwards.
+        let end = Date().addingTimeInterval(240)
+        let stuck = app.buttons["similarStuck"]
+        while Date() < end, !groups.firstMatch.waitForExistence(timeout: 5) {
+            guard stuck.exists else { continue }
+            snapshot("17-stuck")
+            stuck.tap()
+        }
+        XCTAssertTrue(groups.firstMatch.exists, app.debugDescription)
         snapshot("17-similar")
         // Three photos of the same thing within ten seconds. Only the first one is sharp.
         let group = groups.matching(NSPredicate(format: "label CONTAINS '3 photos'")).firstMatch
@@ -718,12 +726,17 @@ final class PhotoChuteUITests: XCTestCase {
         app.buttons["backupSave"].tap()
         let save = inFiles(within: 20) { $0.buttons.matching(NSPredicate(format: "label IN {'Save', 'Move', 'Export'}")).firstMatch }
         snapshot("21-backup-files", after: 2)
-        // Where it is, if it can only be seen and not be found.
-        if let save { save.tap() } else { app.coordinate(withNormalizedOffset: CGVector(dx: 0.89, dy: 0.11)).tap() }
-        // A run before this one can have left the same name.
-        inFiles(within: 3) { $0.buttons["Replace"] }?.tap()
+        // The window can stay blank for a while on a slow machine, so this may take more than one try.
+        let last = app.staticTexts["lastBackup"]
+        let end = Date().addingTimeInterval(120)
+        repeat {
+            // Where it is, if it can only be seen and not be found.
+            if let save, save.exists { save.tap() } else { app.coordinate(withNormalizedOffset: CGVector(dx: 0.89, dy: 0.11)).tap() }
+            // A run before this one can have left the same name.
+            inFiles(within: 3) { $0.buttons["Replace"] }?.tap()
+        } while !last.waitForExistence(timeout: 10) && Date() < end
         snapshot("21-backup-done", after: 2)
-        XCTAssertTrue(app.staticTexts["lastBackup"].waitForExistence(timeout: 20), app.debugDescription)
+        XCTAssertTrue(last.exists, app.debugDescription)
 
         app.terminate()
         app.launch()
@@ -772,8 +785,9 @@ final class PhotoChuteUITests: XCTestCase {
         // iOS can take a while to ask, and doesn't ask at all if this simulator allows it already.
         let allow = springboard.buttons["Allow"].firstMatch
         let note = app.staticTexts["remindNote"]
-        let end = Date().addingTimeInterval(60)
-        while Date() < end, !note.exists {
+        let isSet = NSPredicate(format: "label CONTAINS %@", "You'll be reminded on")
+        let end = Date().addingTimeInterval(120)
+        while Date() < end, !(note.exists && isSet.evaluate(with: note)) {
             if allow.waitForExistence(timeout: 5) {
                 sleep(1)
                 allow.tap()
@@ -783,9 +797,9 @@ final class PhotoChuteUITests: XCTestCase {
         let isOn = expectation(for: NSPredicate(format: "value == '1'"), evaluatedWith: toggle)
         wait(for: [isOn], timeout: 20)
         // Only there once iOS has accepted it.
-        XCTAssertTrue(note.waitForExistence(timeout: 30), springboard.debugDescription + app.debugDescription)
+        let isDone = XCTWaiter.wait(for: [expectation(for: isSet, evaluatedWith: note)], timeout: 40) == .completed
         snapshot("22-reminding")
-        XCTAssertTrue(note.label.contains("You'll be reminded on"), note.label)
+        XCTAssertTrue(isDone, (note.exists ? note.label : "No note") + springboard.debugDescription)
     }
 
     /// The window that iOS shows for choosing a file runs in an app of its own.

@@ -16,7 +16,7 @@ enum Thumbnails {
 @MainActor
 private final class ThumbnailLoader: ObservableObject {
     @Published private(set) var image: UIImage?
-    private var request: PHImageRequestID?
+    private var request: PictureRequest?
     private var id: String?
     private var modified: Date?
 
@@ -27,18 +27,19 @@ private final class ThumbnailLoader: ObservableObject {
         if id != wanted { clear() }
         id = wanted
         modified = asset.modificationDate
-        request = Thumbnails.manager.requestImage(
-            for: asset, targetSize: CGSize(width: pixels, height: pixels),
-            contentMode: .aspectFill, options: Thumbnails.options
+        request = PictureRequest(
+            asset, size: CGSize(width: pixels, height: pixels), mode: .aspectFill,
+            options: Thumbnails.options, manager: Thumbnails.manager
         ) { [weak self] image, _ in
             guard let self, self.id == wanted, let image else { return }
             self.image = image
         }
+        request?.start()
     }
 
     /// Lazy containers can keep views that scrolled away, so the image has to go.
     func clear() {
-        if let request { Thumbnails.manager.cancelImageRequest(request) }
+        request?.cancel()
         request = nil
         id = nil
         image = nil

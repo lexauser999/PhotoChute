@@ -23,12 +23,11 @@ final class CardView: UIView {
     private let message = UILabel()
     private var motion: UIViewPropertyAnimator?
     private var look: UIViewPropertyAnimator?
-    private var request: PHImageRequestID?
+    private var request: PictureRequest?
     private var hasRequested = false
     private var hasFull = false
     /// The photo was edited. The old picture stays until the new one is complete.
     private var isRefreshing = false
-    private var isDiscarded = false
     private var pixels = CGSize.zero
     /// Made only when needed, since almost no card ever shows it.
     private lazy var retry: UIButton = {
@@ -105,7 +104,6 @@ final class CardView: UIView {
         let isChanged = new.asset.modificationDate != item.asset.modificationDate
         item = new
         guard isChanged, hasRequested, new.info.kind != .video else { return }
-        if let request { PHImageManager.default().cancelImageRequest(request) }
         isRefreshing = hasFull
         hasFull = false
         hasRequested = false
@@ -121,32 +119,22 @@ final class CardView: UIView {
         guard !hasRequested else { return }
         hasRequested = true
         self.pixels = pixels
-        let asset = item.asset
-        Self.loader.async { [weak self] in
-            let full = PHImageRequestOptions()
-            full.isNetworkAccessAllowed = true
-            // Called more than once: a quick preview first, then the full image.
-            let request = PHImageManager.default().requestImage(
-                for: asset, targetSize: pixels, contentMode: .aspectFit, options: full
-            ) { image, info in
-                guard info?[PHImageCancelledKey] as? Bool != true else { return }
-                let isDraft = info?[PHImageResultIsDegradedKey] as? Bool == true
-                let isInCloud = info?[PHImageResultIsInCloudKey] as? Bool == true
-                Self.unpacker.async {
-                    dispatchPrecondition(condition: .notOnQueue(.main))
-                    guard self != nil else { return }
-                    let ready = image?.preparingForDisplay() ?? image
-                    DispatchQueue.main.async { self?.show(ready, isDraft: isDraft, isInCloud: isInCloud) }
-                }
-            }
-            DispatchQueue.main.async {
-                if let self, !self.isDiscarded {
-                    self.request = request
-                } else {
-                    PHImageManager.default().cancelImageRequest(request)
-                }
+        let full = PHImageRequestOptions()
+        full.isNetworkAccessAllowed = true
+        self.request?.cancel()
+        // Called more than once: a quick preview first, then the full image.
+        let request = PictureRequest(item.asset, size: pixels, mode: .aspectFit, options: full) { [weak self] image, info in
+            let isDraft = info[PHImageResultIsDegradedKey] as? Bool == true
+            let isInCloud = info[PHImageResultIsInCloudKey] as? Bool == true
+            Self.unpacker.async {
+                dispatchPrecondition(condition: .notOnQueue(.main))
+                guard self != nil else { return }
+                let ready = image?.preparingForDisplay() ?? image
+                DispatchQueue.main.async { self?.show(ready, isDraft: isDraft, isInCloud: isInCloud) }
             }
         }
+        self.request = request
+        Self.loader.async { request.start() }
     }
 
     private func show(_ image: UIImage?, isDraft: Bool, isInCloud: Bool) {
@@ -277,8 +265,7 @@ final class CardView: UIView {
 
     func discard() {
         freeze()
-        isDiscarded = true
-        if let request { PHImageManager.default().cancelImageRequest(request) }
+        request?.cancel()
         removeFromSuperview()
     }
 }

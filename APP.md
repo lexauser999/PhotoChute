@@ -334,7 +334,7 @@ The app sends nothing to any server of its own. iOS itself may fetch originals f
 | Reminder before the 7 days end | Done (I10) |
 | Compression with the app closed | On trial (S3d) |
 | Free space, month filter, month summary | Done (C2c, L8, D14) |
-| **My own find:** similar photos could stop at "Comparing 0 of …" on iOS 27 and never go on | Fixed |
+| **My own find:** similar photos could stop at "Comparing 0 of …" on iOS 27 and never go on, because iOS sometimes doesn't answer a request for a photo | Every picture is asked for again after 8 and 20 seconds. If nothing comes at all, it says so and offers **Try again** |
 | **My own find:** *Keep Only the Photo* could stay at 0% on iOS 27 | Fixed. Seen on a simulated iPhone only |
 | **My own find:** a video whose request iOS never answers stayed without a picture | It is asked for once more after 12 seconds |
 | **My own find:** the year labels in Insights overlapped on iOS 27 | Fixed |

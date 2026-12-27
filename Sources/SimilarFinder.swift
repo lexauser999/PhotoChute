@@ -12,6 +12,8 @@ final class SimilarFinder: ObservableObject {
     @Published private(set) var isPaused = false
     /// Photos that couldn't be looked at, mostly because they are only in iCloud.
     @Published private(set) var unread = 0
+    /// iOS stopped handing over photos, so looking for more would only take forever.
+    @Published private(set) var isStuck = false
 
     /// Set by the model that owns this.
     weak var model: GalleryModel?
@@ -36,9 +38,13 @@ final class SimilarFinder: ObservableObject {
             var missing = 0
             var shown = Date()
             progress = (0, total)
+            isStuck = false
             for run in runs {
                 await waitUntilCool()
-                let result = await scanner.groups(in: run.compactMap { model.item($0.id)?.asset })
+                guard let result = try? await scanner.groups(in: run.compactMap { model.item($0.id)?.asset }) else {
+                    isStuck = true
+                    break
+                }
                 found += result.groups.reversed()
                 missing += result.unread
                 done += run.count
@@ -48,12 +54,14 @@ final class SimilarFinder: ObservableObject {
                     if isFirst { groups = found }
                 }
             }
-            await scanner.store()
-            groups = found
+            await scanner.store(isComplete: !isStuck)
+            // What the last time found is better than a part of it.
+            if !isStuck || isFirst { groups = found }
             unread = missing
             progress = nil
-            version = current
             task = nil
+            guard !isStuck else { return }
+            version = current
             // Something may have been added in the meantime.
             if model.version != current { start() }
         }
@@ -105,7 +113,8 @@ private actor SimilarScanner {
     /// Others use 0.30 to 0.40 for this kind of comparison. Apple gives no number.
     private static let limit = 0.35
 
-    func groups(in assets: [PHAsset]) -> Result {
+    /// Fails only if iOS doesn't answer. Then nothing is noted down, so these photos are looked at again.
+    func groups(in assets: [PHAsset]) async throws -> Result {
         if !isLoaded {
             isLoaded = true
             known = (try? JSONDecoder().decode([String: Known].self, from: Data(contentsOf: url))) ?? [:]
@@ -121,16 +130,19 @@ private actor SimilarScanner {
         }
         var unread = 0
         for asset in assets {
-            guard let date = asset.creationDate, let print = autoreleasepool(invoking: { Self.print(of: asset) }) else {
+            guard let date = asset.creationDate, let image = try await picture(of: asset, side: 300),
+                  let print = autoreleasepool(invoking: { Self.print(of: image) }) else {
                 unread += 1
                 continue
             }
             grouper.add(asset.localIdentifier, print, at: date)
         }
         let byID = Dictionary(assets.map { ($0.localIdentifier, $0) }, uniquingKeysWith: { first, _ in first })
-        let groups = grouper.finish().map { ids in
-            SimilarGroup(ids: ids, best: Self.best(of: ids.compactMap { byID[$0] }))
-        }.sorted { (byID[$0.id]?.creationDate ?? .distantPast) < (byID[$1.id]?.creationDate ?? .distantPast) }
+        var groups: [SimilarGroup] = []
+        for ids in grouper.finish() {
+            groups.append(SimilarGroup(ids: ids, best: try await best(of: ids.compactMap { byID[$0] })))
+        }
+        groups.sort { (byID[$0.id]?.creationDate ?? .distantPast) < (byID[$1.id]?.creationDate ?? .distantPast) }
         known[key] = Known(groups: groups, unread: unread)
         unsaved += 1
         if unsaved >= 200 { write() }
@@ -139,10 +151,10 @@ private actor SimilarScanner {
 
     func forgetUnread() { known = known.filter { $0.value.unread == 0 } }
 
-    /// After everything was looked at. Drops what belongs to photos that are gone.
-    func store() {
-        guard isLoaded, unsaved > 0 || used.count < known.count else { return }
-        known = known.filter { used.contains($0.key) }
+    /// After everything was looked at, this drops what belongs to photos that are gone.
+    func store(isComplete: Bool) {
+        guard isLoaded, unsaved > 0 || isComplete && used.count < known.count else { return }
+        if isComplete { known = known.filter { used.contains($0.key) } }
         used = []
         write()
     }
@@ -163,17 +175,12 @@ private actor SimilarScanner {
     // MARK: One photo
 
     /// Whatever is on the phone. Nothing is downloaded for this.
-    private static func image(of asset: PHAsset, side: CGFloat) -> UIImage? {
+    private func picture(of asset: PHAsset, side: CGFloat) async throws -> UIImage? {
         let options = PHImageRequestOptions()
-        options.isSynchronous = true
         options.isNetworkAccessAllowed = false
         options.deliveryMode = .highQualityFormat
         options.resizeMode = .fast
-        var result: UIImage?
-        PHImageManager.default().requestImage(
-            for: asset, targetSize: CGSize(width: side, height: side), contentMode: .aspectFit, options: options
-        ) { image, _ in result = image }
-        return result
+        return try await PictureRequest.picture(of: asset, side: side, options: options)
     }
 
     private static func handler(for image: UIImage) -> VNImageRequestHandler? {
@@ -202,8 +209,8 @@ private actor SimilarScanner {
     }
 
     /// Describes what is in the picture, so that two of them can be compared.
-    private static func print(of asset: PHAsset) -> VNFeaturePrintObservation? {
-        guard let image = image(of: asset, side: 300), let handler = handler(for: image) else { return nil }
+    private static func print(of image: UIImage) -> VNFeaturePrintObservation? {
+        guard let handler = handler(for: image) else { return nil }
         let request = VNGenerateImageFeaturePrintRequest()
         // Fixed, because results of different revisions can't be compared.
         request.revision = VNGenerateImageFeaturePrintRequestRevision2
@@ -214,27 +221,28 @@ private actor SimilarScanner {
     }
 
     /// Only for photos that are on the phone in good quality. A small preview would look sharp whatever it shows.
-    private static func best(of assets: [PHAsset]) -> String? {
+    private func best(of assets: [PHAsset]) async throws -> String? {
         var photos: [(id: String, quality: Similar.Quality)] = []
         for asset in assets {
+            guard let image = try await picture(of: asset, side: 1400) else { return nil }
             let result: Similar.Quality? = autoreleasepool {
                 let wanted = min(1400, max(asset.pixelWidth, asset.pixelHeight))
-                guard let image = image(of: asset, side: 1400), let bitmap = image.cgImage,
+                guard let bitmap = image.cgImage,
                       Double(max(bitmap.width, bitmap.height)) >= 0.7 * Double(wanted) else { return nil }
                 let faces = VNDetectFaceCaptureQualityRequest()
                 let beauty = VNCalculateImageAestheticsScoresRequest()
-                prepare(faces)
-                prepare(beauty)
+                Self.prepare(faces)
+                Self.prepare(beauty)
                 // One by one, since one that fails would take the other with it.
-                try? handler(for: image)?.perform([faces])
-                try? handler(for: image)?.perform([beauty])
+                try? Self.handler(for: image)?.perform([faces])
+                try? Self.handler(for: image)?.perform([beauty])
                 // People far behind come and go from one photo to the next.
                 let near = (faces.results ?? []).filter { $0.boundingBox.width * $0.boundingBox.height >= 0.015 }
                 let marks = near.compactMap { $0.faceCaptureQuality.map(Double.init) }
                 let largest = near.map(\.boundingBox).max { $0.width * $0.height < $1.width * $1.height }
                 return Similar.Quality(
-                    sharpness: sharpness(of: bitmap, side: 512),
-                    faceSharpness: image.imageOrientation == .up ? largest.flatMap { face(in: bitmap, at: $0) } : nil,
+                    sharpness: Self.sharpness(of: bitmap, side: 512),
+                    faceSharpness: image.imageOrientation == .up ? largest.flatMap { Self.face(in: bitmap, at: $0) } : nil,
                     faceCount: near.count,
                     faces: marks.min(),
                     beauty: beauty.results?.first.map { Double($0.overallScore) })

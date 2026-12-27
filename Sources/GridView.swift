@@ -539,7 +539,7 @@ final class GridCell: UICollectionViewCell {
     private var id: String?
     private var modified: Date?
     private var isCurrent = false
-    private var request: PHImageRequestID?
+    private var request: PictureRequest?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -595,13 +595,14 @@ final class GridCell: UICollectionViewCell {
         id = item.id
         modified = item.asset.modificationDate
         accessibilityLabel = item.spoken
-        request = Thumbnails.manager.requestImage(
-            for: item.asset, targetSize: pixels, contentMode: .aspectFill, options: Thumbnails.options
+        request = PictureRequest(
+            item.asset, size: pixels, mode: .aspectFill, options: Thumbnails.options, manager: Thumbnails.manager
         ) { [weak self] image, _ in
             // The cell may show another photo by now.
             guard let self, self.id == item.id, let image else { return }
             self.imageView.image = image
         }
+        request?.start()
     }
 
     func mark(note: String?, badge text: String?, isMade: Bool, about: String?, isFavourite: Bool, isQueued: Bool, hasRoom: Bool, isCurrent: Bool) {
@@ -638,7 +639,7 @@ final class GridCell: UICollectionViewCell {
     }
 
     private func cancel() {
-        if let request { Thumbnails.manager.cancelImageRequest(request) }
+        request?.cancel()
         request = nil
         id = nil
     }

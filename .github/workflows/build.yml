@@ -164,6 +164,8 @@ jobs:
           xcrun simctl bootstatus "$UDID"
           xcrun simctl addmedia "$UDID" UITests/Media/photo-* UITests/Media/video-*
           xcrun simctl addmedia "$UDID" build/live/IMG_0100.JPG build/live/IMG_0100.MOV
+          # Filming the largest iPhone takes more memory than these machines have, and then iOS hardly answers.
+          sed -i '' 's/>screenRecording</>screenshots</' build/sim/Build/Products/*.xctestrun
           ONLY=()
           for t in ${{ matrix.tests }}; do ONLY+=("-only-testing:PhotoChuteUITests/PhotoChuteUITests/$t"); done
           xcodebuild test-without-building "${ONLY[@]}" \
@@ -175,6 +177,7 @@ jobs:
         if: failure()
         run: |
           mkdir -p build/samples
+          top -l 1 -o mem -n 12 -stats pid,command,mem,cpu | head -26
           for name in PhotoChute assetsd photolibraryd; do
             P=$(pgrep -x $name | tail -1)
             test -n "$P" && sample "$P" 1 -mayDie -file "build/samples/$name.txt" >/dev/null 2>&1 || true
