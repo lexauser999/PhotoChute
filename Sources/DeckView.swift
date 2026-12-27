@@ -73,9 +73,9 @@ struct DeckView: View {
                     Spacer()
                     if toast != nil {
                         ToastView(toast: $toast)
-                    } else if !deck.hasMoved, !deck.startsAtChoice, current != nil, let resume = model.resumePoint {
-                        Button { model.jump(to: resume.id) } label: {
-                            Label("Continue at \(resume.number.formatted()) of \(deck.ids.count.formatted())", systemImage: "arrow.right")
+                    } else if !deck.hasMoved, !deck.startsAtChoice, current != nil, model.resumePoint != nil {
+                        Button { model.continueOpen() } label: {
+                            Label("Continue, \(model.openInDeck.formatted()) left", systemImage: "arrow.right")
                                 .font(.headline.monospacedDigit()).foregroundColor(.canvas)
                                 .padding(.horizontal, 20).frame(minHeight: 48)
                         }
@@ -123,7 +123,7 @@ struct DeckView: View {
                 JumpSheet(model: model, scope: deck.scope, isDeck: true, current: deck.current) { model.jump(to: $0.id) }
             case .month(let month):
                 JumpSheet(model: model, scope: .month(month), current: deck.current) { model.review(.month(month), from: $0.id) }
-            case .info(let item): InfoView(item: item)
+            case .info(let item): InfoView(item: item, model: model)
             case .shrink(let item): ShrinkView(items: [item], model: model)
             case .albums(let item): AlbumPicker(items: [item], model: model) { toast = Toast($0) }
             case .chute: ChuteView(model: model)
@@ -172,6 +172,7 @@ struct DeckView: View {
     private func open(_ item: Item) {
         parts.media.pause(true, for: .covered)
         // The trash isn't part of the deck any more, except for an item someone opened on purpose.
+        // After "Continue", what was decided before that is left out here as well.
         let ids = model.deck?.ids.filter { !model.isQueued($0) || $0 == item.id } ?? [item.id]
         Viewer.open(ids, at: item.id, model: model, media: parts.media) { last in
             parts.media.pause(false, for: .covered)
@@ -188,7 +189,8 @@ struct DeckView: View {
         ZStack {
             Button { sheet = .gallery } label: {
                 VStack(spacing: 1) {
-                    JumpTitle(text: deck.scope.title)
+                    // Among everything, the month says more.
+                    JumpTitle(text: deck.scope == .all ? model.item(deck.current)?.info.month.title ?? deck.title : deck.title)
                     Text("\(min(deck.position + 1, deck.ids.count).formatted()) of \(deck.ids.count.formatted())")
                         .font(.subheadline.monospacedDigit())
                         .foregroundColor(.subdued)
@@ -196,7 +198,7 @@ struct DeckView: View {
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
             }
-            .disabled(deck.ids.isEmpty)
+            .disabled(deck.all.isEmpty)
             .accessibilityElement(children: .combine)
             .accessibilityHint("Shows all of them, to go to one")
             .accessibilityIdentifier("deckTitle")
@@ -272,10 +274,10 @@ struct DeckView: View {
             }
         }
         Section {
-            if let resume = model.resumePoint {
-                Button { model.jump(to: resume.id) } label: {
-                    Label("Continue at \(resume.number.formatted())", systemImage: "arrow.right")
-                }
+            if deck.isOnlyOpen {
+                Button { model.showAll() } label: { Label("Show All \(deck.all.count.formatted()) Again", systemImage: "rectangle.stack") }
+            } else if model.resumePoint != nil {
+                Button { model.continueOpen() } label: { Label("Continue with What's Left", systemImage: "arrow.right") }
             }
             if deck.scope != .month(item.info.month) {
                 Button { sheet = .month(item.info.month) } label: {
@@ -308,7 +310,7 @@ struct DeckView: View {
         }
         Task {
             let answer = await Presenter.ask(
-                "Start over?", "\(itemCount(count)) you kept in \(deck.scope.title) will count as new again. The trash stays as it is.",
+                "Start over?", "\(itemCount(count)) you kept in \(deck.title) will count as new again. The trash stays as it is.",
                 [("Start Over", .destructive)])
             guard answer != nil, let action = model.startOver() else { return }
             toast = Toast("Started over") { model.takeBack(action) }
@@ -369,36 +371,48 @@ struct DeckView: View {
     }
 
     private func finished(_ deck: Deck) -> some View {
-        let queued = deck.ids.filter { model.isQueued($0) }.count
+        let trashed = deck.all.filter { model.isQueued($0) }
+        let queued = trashed.count
         let kept = model.keptInDeck
         let open = model.openInDeck
         var next: Month?
-        var title = open.isEmpty ? "That was everything" : "That was the last one"
+        /// The month this was only a part of, if the rest of it is still open.
+        var rest: Month?
+        var title = open == 0 ? "That was everything" : "That was the last one"
         if case .month(let month) = deck.scope {
             next = model.month(after: month)
-            title = open.isEmpty ? "\(month.title) is done" : "The end of \(month.title)"
+            title = open == 0 ? "\(month.title) is done" : "The end of \(month.title)"
+            if deck.part != .all {
+                title = open == 0 ? "That was everything" : "The end of \(deck.title)"
+                if !model.isFinished(month) { rest = month }
+            }
         }
         return ScrollView {
             VStack(spacing: 16) {
-                Image(systemName: open.isEmpty ? "checkmark.circle.fill" : "circle.dashed").font(.system(size: 64))
-                    .foregroundColor(open.isEmpty ? .kept : .subdued)
+                Image(systemName: open == 0 ? "checkmark.circle.fill" : "circle.dashed").font(.system(size: 64))
+                    .foregroundColor(open == 0 ? .kept : .subdued)
                 VStack(spacing: 6) {
-                    Text(deck.ids.isEmpty ? "Nothing to review" : title).font(.title.bold())
+                    Text(deck.all.isEmpty ? "Nothing to review" : title).font(.title.bold())
                     if kept + queued > 0 {
                         Text("\(kept.formatted()) kept, \(queued.formatted()) in the trash"
-                            + (open.isEmpty ? "" : ", \(open.count.formatted()) not decided"))
+                            + (open == 0 ? "" : ", \(open.formatted()) not decided"))
                             .font(.subheadline.monospacedDigit()).foregroundColor(.subdued)
                             .accessibilityIdentifier("finishedSummary")
                     }
+                    if queued > 0 { SpaceToFree(items: trashed.compactMap { model.item($0) }) }
                 }
                 VStack(spacing: 10) {
-                    if let first = open.first {
-                        wideButton("Go to what's left", fill: .white, text: .black) { model.jump(to: first) }
+                    if open > 0 {
+                        wideButton("Go to what's left, \(itemCount(open))", fill: .white, text: .black) { model.continueOpen() }
                             .accessibilityIdentifier("finishedOpen")
+                    } else if let rest {
+                        wideButton("The rest of \(rest.title)", fill: .white, text: .black) { model.resume(rest) }
+                            .accessibilityIdentifier("finishedRest")
                     }
+                    let isNextFirst = open == 0 && rest == nil
                     if let next {
-                        wideButton("Continue with \(next.title)", fill: open.isEmpty ? .white : .surface,
-                                   text: open.isEmpty ? .black : .white) {
+                        wideButton("Continue with \(next.title)", fill: isNextFirst ? .white : .surface,
+                                   text: isNextFirst ? .black : .white) {
                             model.review(.month(next), isReversed: deck.isReversed)
                         }
                     }
@@ -406,7 +420,7 @@ struct DeckView: View {
                         wideButton("Open the trash, \(itemCount(queued))", fill: .surface, text: .white) { sheet = .chute }
                             .accessibilityIdentifier("finishedChute")
                     }
-                    let isOnly = next == nil && queued == 0 && open.isEmpty
+                    let isOnly = next == nil && queued == 0 && isNextFirst
                     wideButton("Done", fill: isOnly ? .white : .surface, text: isOnly ? .black : .white) { model.closeDeck() }
                         .accessibilityIdentifier("finishedClose")
                 }
@@ -428,5 +442,21 @@ struct DeckView: View {
                 .padding(.horizontal, 12).frame(maxWidth: 320, minHeight: 52)
         }
         .buttonStyle(TileButtonStyle(fill: fill))
+    }
+}
+
+/// What emptying the trash would bring for these. Appears once it is known.
+private struct SpaceToFree: View {
+    let items: [Item]
+    @State private var bytes: Int64?
+
+    var body: some View {
+        Text(bytes.map { "About \(sizeText($0)) to free by emptying the trash" } ?? " ")
+            .font(.subheadline.monospacedDigit()).foregroundColor(.subdued)
+            .accessibilityIdentifier("finishedSpace")
+            .task(id: items.count) {
+                let sizes = await SizeIndex.shared.sizes(of: items.map(\.asset))
+                if !Task.isCancelled, !sizes.isEmpty { bytes = sizes.values.reduce(0, +) }
+            }
     }
 }

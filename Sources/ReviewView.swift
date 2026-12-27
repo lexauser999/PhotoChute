@@ -20,6 +20,7 @@ struct ReviewView: View {
         NavigationStack(path: $path) {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
+                    SignatureNotice()
                     if model.isLimited { limited }
                     quickPicks
                     if let latest = months.first {

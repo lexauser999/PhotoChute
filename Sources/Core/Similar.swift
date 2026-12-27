@@ -87,6 +87,8 @@ enum Similar {
         var sharpness: Double
         /// The same for the largest face alone. A crisp wall behind a blurred face isn't worth much.
         var faceSharpness: Double?
+        /// How many faces are large enough to matter.
+        var faceCount = 0
         /// From 0 to 1, for photos with faces: open eyes, light, not blurred.
         var faces: Double?
         /// From -1 to 1, Apple's own judgement of the whole photo.
@@ -112,12 +114,17 @@ enum Similar {
 
     /// Picks one only if it is clearly ahead. A wrong pick costs more trust than no pick.
     static func best(of photos: [(id: String, quality: Quality)], margin: Double = 0.06) -> String? {
+        guard photos.count > 1 else { return nil }
+        // If most of them show the same number of faces, one where a face can't be found is blurred or turned away.
+        // Judged by its background instead, it could win. Without such a majority, faces say nothing.
+        let usual = Dictionary(grouping: photos, by: \.quality.faceCount).max { $0.value.count < $1.value.count }
+        let isAboutFaces = usual.map { $0.key > 0 && 2 * $0.value.count > photos.count } ?? false
+        let photos = isAboutFaces ? usual!.value : photos
         let onFaces = photos.compactMap(\.quality.faceSharpness)
-        let sharpness = onFaces.count == photos.count ? onFaces : photos.map(\.quality.sharpness)
+        let sharpness = isAboutFaces && onFaces.count == photos.count ? onFaces : photos.map(\.quality.sharpness)
         let sharpest = sharpness.max() ?? 0
-        guard photos.count > 1, sharpest > 0 else { return nil }
-        // Faces only count if every photo has one, because "no face" isn't worse than a bad one.
-        let hasFaces = photos.allSatisfy { $0.quality.faces != nil }
+        guard sharpest > 0 else { return nil }
+        let hasFaces = isAboutFaces && photos.allSatisfy { $0.quality.faces != nil }
         let hasBeauty = photos.allSatisfy { $0.quality.beauty != nil }
         let ranked = zip(photos, sharpness).map { photo, crispness -> (String, Double) in
             let quality = photo.quality

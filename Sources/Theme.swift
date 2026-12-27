@@ -308,6 +308,49 @@ extension Scope {
     }
 }
 
+extension Scope {
+    /// Where it matters which videos were made smaller.
+    var isAboutSize: Bool {
+        switch self {
+        case .longestVideos, .largest, .largeVideos, .category(.videos): return true
+        default: return false
+        }
+    }
+}
+
+extension MediaFilter {
+    var title: String {
+        switch self {
+        case .all: return "All"
+        case .open: return "Not decided"
+        case .videos: return "Videos"
+        case .photos: return "Photos"
+        case .livePhotos: return "Live Photos"
+        case .screenshots: return "Screenshots"
+        }
+    }
+}
+
+extension ShrinkState.Kind {
+    var title: String {
+        switch self {
+        case .open: return "Not made smaller"
+        case .made: return "Made smaller"
+        case .nothing: return "Already compact"
+        }
+    }
+}
+
+extension Deck {
+    var title: String {
+        switch part {
+        case .all: return scope.title
+        case .livePhotos: return scope.title + ", Live Photos"
+        default: return scope.title + ", " + part.title.lowercased()
+        }
+    }
+}
+
 extension Item {
     var day: String { info.date?.formatted(date: .long, time: .omitted) ?? "No date" }
     var time: String? { info.date?.formatted(date: .omitted, time: .shortened) }
@@ -408,6 +451,14 @@ struct FactPills: View {
             FileSizeText(item: item, isPill: true, icon: canShrink
                 ? item.info.kind == .video ? "arrow.down.right.and.arrow.up.left" : "livephoto.slash" : nil,
                 onTap: canShrink ? onShrink : nil)
+            if model.madeFrom(item.id) != nil {
+                Pill(text: "Made smaller", icon: "checkmark").accessibilityIdentifier("madeSmaller")
+            } else if !isQueued, model.hasSmallerCopy(item.id) {
+                Pill(text: "Has a smaller copy")
+            }
+            if item.info.kind == .livePhoto {
+                PillButton(action: canShrink ? onShrink : nil, id: "livePill", hint: "Offers to keep only the photo") { Pill(text: "Live") }
+            }
             if item.info.isBurst {
                 PillButton(action: onBurst, id: "burstPill", hint: "Shows its frames") {
                     Pill(text: frames.flatMap { $0.id == item.id ? "Burst · \($0.count.formatted())" : nil } ?? "Burst",
@@ -443,6 +494,25 @@ private struct PillButton<Label: View>: View {
         } else {
             label()
         }
+    }
+}
+
+/// One of several choices in a row.
+struct Chip: View {
+    let text: String
+    let isOn: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(text).font(.subheadline.weight(.semibold).monospacedDigit()).lineLimit(1)
+                .foregroundColor(isOn ? .ink : .white)
+                .padding(.horizontal, 14).frame(minHeight: 34)
+                .background(isOn ? .white : Color(white: 0.2), in: Capsule())
+                .frame(minHeight: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isOn ? .isSelected : [])
     }
 }
 

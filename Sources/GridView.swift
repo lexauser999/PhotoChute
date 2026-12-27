@@ -8,10 +8,14 @@ struct GridView: UIViewControllerRepresentable {
     /// Another one whenever the items change.
     let version: UUID
     let hasMonths: Bool
+    var topSpace: CGFloat = 0
     var bottomSpace: CGFloat = 0
+    /// Another one whenever more is known about the videos.
+    var videoVersion = 0
     @Binding var isSelecting: Bool
     @Binding var selected: Set<String>
     let scope: Scope
+    var part = MediaFilter.all
     /// The item to scroll to and outline.
     var focus: String?
     /// Replaces opening the item.
@@ -21,7 +25,9 @@ struct GridView: UIViewControllerRepresentable {
 
     func updateUIViewController(_ grid: GridController, context: Context) {
         grid.scope = scope
+        grid.part = part
         grid.focus = focus
+        grid.topSpace = topSpace
         grid.onPick = onPick
         grid.bottomSpace = bottomSpace
         grid.onSelect = { selected = $0 }
@@ -34,6 +40,7 @@ struct GridView: UIViewControllerRepresentable {
 
 final class GridController: UICollectionViewController, UICollectionViewDataSourcePrefetching {
     var scope = Scope.all
+    var part = MediaFilter.all
     var focus: String?
     var onPick: ((Item) -> Void)?
     private var hasFocused = false
@@ -41,6 +48,14 @@ final class GridController: UICollectionViewController, UICollectionViewDataSour
     /// Two fingers always mean zooming, also before the pinch has moved far enough to count.
     private var isPinching: Bool { pinch.numberOfTouches > 1 }
     var onSelect: (Set<String>) -> Void = { _ in }
+    var topSpace: CGFloat = 0 {
+        didSet {
+            guard topSpace != oldValue else { return }
+            let isAtTop = collectionView.contentOffset.y <= 1 - collectionView.adjustedContentInset.top
+            collectionView.contentInset.top = topSpace
+            if isAtTop { collectionView.contentOffset.y = -collectionView.adjustedContentInset.top }
+        }
+    }
     var bottomSpace: CGFloat = 0 {
         didSet { if bottomSpace != oldValue { collectionView.contentInset.bottom = bottomSpace } }
     }
@@ -160,8 +175,10 @@ final class GridController: UICollectionViewController, UICollectionViewDataSour
         } else if item.info.kind == .video {
             note = durationText(item.info.duration)
         }
+        let state = scope.isAboutSize ? model.videos.state(of: item) : nil
         cell?.mark(
-            note: isSmall ? nil : note, isFavourite: model.isFavourite(item) && !isSmall,
+            note: isSmall ? nil : note, badge: isSmall ? nil : state?.badge(for: item.asset),
+            isMade: state?.kind == .made, about: state?.text(for: item.asset), isFavourite: model.isFavourite(item) && !isSmall,
             isQueued: model.isQueued(item.id), hasRoom: !isSmall || !isEditing, isCurrent: item.id == focus)
     }
 
@@ -318,7 +335,7 @@ final class GridController: UICollectionViewController, UICollectionViewDataSour
         guard let item = item(at: path) else { return }
         if let onPick { return onPick(item) }
         // The same screen as when reviewing, so an item looks and works the same everywhere.
-        model.review(scope, ids: items.map(\.id), from: item.id)
+        model.review(scope, part: part, ids: items.map(\.id), from: item.id)
     }
 
     override func collectionView(_ view: UICollectionView, didDeselectItemAt path: IndexPath) {
@@ -513,6 +530,7 @@ final class GridCell: UICollectionViewCell {
     private let imageView = UIImageView()
     private let shade = CAGradientLayer()
     private let duration = UILabel()
+    private let badge = UILabel()
     private let heart = UIImageView(image: UIImage(systemName: "heart.fill"))
     private let queued = UIImageView(image: UIImage(systemName: "trash.fill"))
     private let check = UIImageView()
@@ -533,13 +551,16 @@ final class GridCell: UICollectionViewCell {
         duration.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
         duration.textColor = .white
         duration.textAlignment = .right
+        badge.font = .monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
+        badge.adjustsFontSizeToFitWidth = true
+        badge.minimumScaleFactor = 0.7
         heart.tintColor = .white
         queued.tintColor = .white
         queued.backgroundColor = UIColor(Color.deletion)
         queued.contentMode = .center
         queued.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
         queued.clipsToBounds = true
-        for view in [duration, heart, queued, check] { contentView.addSubview(view) }
+        for view in [duration, badge, heart, queued, check] { contentView.addSubview(view) }
         isAccessibilityElement = true
         accessibilityIdentifier = "gridItem"
     }
@@ -552,9 +573,11 @@ final class GridCell: UICollectionViewCell {
         imageView.frame = contentView.bounds
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        shade.frame = CGRect(x: 0, y: size.height - 32, width: size.width, height: 32)
+        let height: CGFloat = badge.text == nil ? 32 : 54
+        shade.frame = CGRect(x: 0, y: size.height - height, width: size.width, height: height)
         CATransaction.commit()
         duration.frame = CGRect(x: 24, y: size.height - 22, width: size.width - 30, height: 18)
+        badge.frame = CGRect(x: 6, y: size.height - 38, width: size.width - 12, height: 16)
         heart.frame = CGRect(x: 6, y: size.height - 20, width: 15, height: 14)
         queued.frame = CGRect(x: size.width - 30, y: 6, width: 24, height: 24)
         queued.layer.cornerRadius = 12
@@ -577,16 +600,19 @@ final class GridCell: UICollectionViewCell {
         }
     }
 
-    func mark(note: String?, isFavourite: Bool, isQueued: Bool, hasRoom: Bool, isCurrent: Bool) {
+    func mark(note: String?, badge text: String?, isMade: Bool, about: String?, isFavourite: Bool, isQueued: Bool, hasRoom: Bool, isCurrent: Bool) {
         self.isCurrent = isCurrent
         setNeedsUpdateConfiguration()
         duration.text = note
+        if badge.text != text { setNeedsLayout() }
+        badge.text = text
+        badge.textColor = isMade ? UIColor(Color.kept) : .white
         heart.isHidden = !isFavourite
         // Beside the circle for selecting, small tiles only have room for the dimming.
         queued.isHidden = !isQueued || !hasRoom
         imageView.alpha = isQueued ? 0.45 : 1
-        shade.isHidden = duration.text == nil && heart.isHidden
-        accessibilityValue = [isFavourite ? "favourite" : nil, isQueued ? "in the trash" : nil]
+        shade.isHidden = duration.text == nil && badge.text == nil && heart.isHidden
+        accessibilityValue = [about, isFavourite ? "favourite" : nil, isQueued ? "in the trash" : nil]
             .compactMap { $0 }.joined(separator: ", ")
     }
 

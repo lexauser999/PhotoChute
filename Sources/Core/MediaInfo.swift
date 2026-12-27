@@ -45,6 +45,23 @@ enum Category: String, CaseIterable, Identifiable {
     }
 }
 
+/// Narrows down a set, such as only the videos of a month.
+enum MediaFilter: String, CaseIterable, Identifiable {
+    case all, open, videos, photos, livePhotos, screenshots
+    var id: String { rawValue }
+
+    func contains(_ info: MediaInfo, isDone: Bool) -> Bool {
+        switch self {
+        case .all: return true
+        case .open: return !isDone
+        case .videos: return info.kind == .video
+        case .photos: return info.kind == .photo && !info.isScreenCapture
+        case .livePhotos: return info.kind == .livePhoto
+        case .screenshots: return info.kind != .video && info.isScreenCapture
+        }
+    }
+}
+
 /// A part of the library that can be browsed or reviewed.
 enum Scope: Hashable {
     case all, random, longestVideos

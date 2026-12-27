@@ -7,6 +7,8 @@ struct InsightsView: View {
     @State private var measure = Measure.items
 
     @State private var path: [Scope] = []
+    @State private var free: Int64?
+    @ObservedObject private var watch = SignatureWatch.shared
 
     private enum Measure: String, CaseIterable { case items = "Items", space = "Space" }
 
@@ -33,6 +35,8 @@ struct InsightsView: View {
                         if stats.years.count > 1 { years(stats) }
                         records(stats)
                         cleaned
+                        card("Backup", note: nil) { BackupCard(model: model) }
+                        lasting
                         about
                     } else {
                         ProgressView().tint(.white).frame(maxWidth: .infinity, minHeight: 300)
@@ -44,7 +48,10 @@ struct InsightsView: View {
             .page("Insights", model: model)
             .navigationDestination(for: Scope.self) { ScopeView(model: model, scope: $0) }
         }
-        .task(id: model.version) { await model.measure() }
+        .task(id: model.version) {
+            free = VideoLibrary.freeSpace
+            await model.measure()
+        }
     }
 
     // MARK: Cards
@@ -376,15 +383,35 @@ struct InsightsView: View {
             .font(.footnote).foregroundColor(.subdued)
             .frame(maxWidth: .infinity, minHeight: 44)
             .contentShape(Rectangle())
-            .onLongPressGesture { Presenter.alert(FrameLog.shared.report) }
+            .onLongPressGesture {
+                let notes = BackgroundWork.shared.notes
+                Presenter.alert(FrameLog.shared.report
+                    + (notes.isEmpty ? "" : "\n\nMaking videos smaller after leaving the app:\n" + notes.joined(separator: "\n")))
+            }
             .accessibilityIdentifier("version")
+    }
+
+    /// Only for an app that was installed with a free Apple ID, or shortly before a longer signature ends.
+    @ViewBuilder private var lasting: some View {
+        if let expires = watch.expires, let remaining = watch.remaining {
+            card("Stops opening \(remaining)", note: expires.formatted(date: .complete, time: .shortened)) {
+                Text("An app installed with a free Apple ID works for 7 days. Install PhotoChute again with Sideloadly before then or later. Your progress stays as long as you don't delete the app.")
+                    .font(.footnote).foregroundColor(.subdued)
+                Toggle("Remind me a day before", isOn: Binding(
+                    get: { watch.isReminding }, set: { isOn in Task { await watch.setReminding(isOn) } }))
+                    .tint(.kept)
+                    .accessibilityIdentifier("remindToggle")
+            }
+            .accessibilityIdentifier("signatureCard")
+        }
     }
 
     private var cleaned: some View {
         card(model.deletedCount == 0 ? "Nothing deleted yet" : "\(itemCount(model.deletedCount)) deleted",
              note: model.deletedBytes > 0 ? "About \(sizeText(model.deletedBytes))" : nil) {
-            Text("Deleted items stay in Recently Deleted for about 30 days. The space is free after that, or sooner if you empty it in the Photos app.")
-                .font(.footnote).foregroundColor(.subdued)
+            Text("Deleted items stay in Recently Deleted for about 30 days. The space is free after that, or sooner if you empty it in the Photos app."
+                + (free.map { " \(sizeText($0)) are free on this iPhone now." } ?? ""))
+                .font(.footnote.monospacedDigit()).foregroundColor(.subdued)
         }
     }
 

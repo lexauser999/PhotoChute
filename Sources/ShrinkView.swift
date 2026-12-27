@@ -15,6 +15,8 @@ struct ShrinkView: View {
 
     private enum Phase {
         case loading(Double?)
+        /// How many of a large selection have been looked at.
+        case counting(Int, Int)
         case choosing([Choice], notes: [String])
         case impossible(String)
     }
@@ -77,77 +79,90 @@ struct ShrinkView: View {
 
     // MARK: Finding out what is possible
 
-    private static func canShrink(_ item: Item) -> Bool {
-        !item.asset.mediaSubtypes.contains(.videoHighFrameRate) && !item.asset.mediaSubtypes.contains(.videoCinematic)
-    }
-
-    /// Judged by what the library knows, without opening the file.
-    private static func roughFacts(_ item: Item, bytes: Int64, rate: Double? = nil) -> VideoFacts {
-        VideoFacts(
-            width: item.asset.pixelWidth, height: item.asset.pixelHeight, framesPerSecond: rate ?? 30,
-            seconds: item.asset.duration, bytes: bytes, otherRate: 200_000)
-    }
-
     private func lookAtOne(_ item: Item) async {
         guard !model.shrinks.isBusy(item.id) else {
             phase = .impossible("This video is already being made smaller.")
             return
         }
-        guard Self.canShrink(item) else {
-            phase = .impossible("Slow motion and cinematic videos would lose their effect, so they can't be made smaller here.")
+        guard VideoLibrary.canShrink(item.asset) else {
+            phase = .impossible("Slow motion and spatial videos would lose their effect, so they can't be made smaller here.")
             return
         }
         let asset = item.asset
+        let isCinematic = asset.mediaSubtypes.contains(.videoCinematic)
         // Nobody should have to wait for a download only to see the choices, so a video
         // that is in iCloud is judged by what the library knows about it.
-        let known = await SizeIndex.shared.sizes(of: [asset])[item.id]
-        let movie = await VideoLibrary.movie(of: asset, allowDownload: known == nil) { value in
+        let parts = await VideoLibrary.parts(of: [asset])[item.id]
+        let movie = await VideoLibrary.movie(of: asset, allowDownload: parts == nil) { value in
             DispatchQueue.main.async { if case .loading = phase { phase = .loading(value) } }
         }
-        let isEdited = await VideoLibrary.isEdited(asset)
         guard !Task.isCancelled else { return }
         do {
-            let facts: VideoFacts
+            var facts: VideoFacts?
             if let movie {
-                facts = try await VideoShrinker.facts(of: movie, bytes: VideoLibrary.bytes(of: movie.url))
-            } else if let known {
-                facts = Self.roughFacts(item, bytes: known)
-            } else {
+                do {
+                    facts = try await VideoShrinker.facts(of: movie, bytes: VideoLibrary.bytes(of: movie.url))
+                } catch VideoShrinker.Failure.depth where isCinematic {
+                    // The finished version is fetched once the work starts.
+                }
+            }
+            if facts == nil, let parts { facts = VideoLibrary.roughFacts(asset, parts, rate: nil) }
+            guard var facts else {
                 phase = .impossible("The video couldn't be loaded. Check your connection and try again.")
                 return
             }
-            bytes = facts.bytes
+            // An edited or cinematic video is kept twice, and both leave with the original.
+            facts.total = max(parts?.total ?? 0, facts.bytes)
+            let before = facts.total ?? facts.bytes
+            bytes = before
             var notes = Self.usualNotes(model, count: 1)
-            if isEdited { notes.insert("This video was edited. The smaller one looks the same, but can't be turned back to how it was filmed.", at: 0) }
+            if isCinematic {
+                notes.insert("The blur stays as it is now, but the focus can't be changed any more in the smaller video.", at: 0)
+            } else if parts?.isEdited == true {
+                notes.insert("This video was edited. The smaller one looks the same, but can't be turned back to how it was filmed.", at: 0)
+            }
+            if let old = model.madeFrom(item.id) {
+                notes.insert("This one was made smaller before, from \(sizeText(old)). Each time costs a little quality.", at: 0)
+            }
             if movie == nil { notes.append("This video is in iCloud. It is loaded first, and the sizes are rough.") }
             phase = .choosing(ShrinkPlan.all(for: facts).map { plan in
                 let isSame = plan.width == facts.width
                 return Choice(
                     id: plan.level.rawValue, title: Self.title(plan.level),
                     text: !isSame ? "\(min(plan.width, plan.height))p" : plan.level == .light ? "Same resolution" : "Same resolution, less detail",
-                    before: facts.bytes, after: plan.bytes, items: [item], work: .video(plan.level))
+                    before: before, after: plan.bytes, items: [item], work: .video(plan.level))
             }, notes: notes)
         } catch VideoShrinker.Failure.stereo {
             phase = .impossible("Spatial videos would lose their depth, so they can't be made smaller here.")
+        } catch VideoShrinker.Failure.log {
+            phase = .impossible("Log videos are made for editing, so they can't be made smaller here.")
         } catch {
             phase = .impossible("This video can't be read. \(error.localizedDescription)")
         }
     }
 
+    /// Reads what each one consists of, and says how far it is if there are many.
+    private func partsOf(_ usable: [Item]) async -> [String: VideoLibrary.Parts] {
+        let count = usable.count
+        return await VideoLibrary.parts(of: usable.map(\.asset)) { done in
+            DispatchQueue.main.async { if case .choosing = phase {} else { phase = .counting(done, count) } }
+        }
+    }
+
     private func lookAtMany() async {
         // What is in the trash may have a smaller copy already, and leaves anyway.
-        let usable = items.filter { Self.canShrink($0) && !model.shrinks.isBusy($0.id) && !model.isQueued($0.id) }
-        let sizes = await SizeIndex.shared.sizes(of: usable.map(\.asset))
+        let usable = items.filter { VideoLibrary.canShrink($0.asset) && !model.shrinks.isBusy($0.id) && !model.isQueued($0.id) }
+        let parts = await partsOf(usable)
         // Twice the frames need more space, so the estimate has to know.
         let rates = await VideoLibrary.frameRates(of: usable.map(\.asset), within: 4)
         guard !Task.isCancelled else { return }
-        bytes = sizes.values.reduce(0, +)
+        bytes = parts.values.reduce(0) { $0 + $1.total }
         let found = ShrinkPlan.Level.allCases.compactMap { level -> Choice? in
             // Each video goes only as far as asked. Those that wouldn't get smaller are left alone.
             let plans = usable.compactMap { item -> (Item, Int64, Int64)? in
-                guard let size = sizes[item.id],
-                      let plan = ShrinkPlan.plan(level, for: Self.roughFacts(item, bytes: size, rate: rates[item.id])) else { return nil }
-                return (item, size, plan.bytes)
+                guard let part = parts[item.id],
+                      let plan = ShrinkPlan.plan(level, for: VideoLibrary.roughFacts(item.asset, part, rate: rates[item.id])) else { return nil }
+                return (item, part.total, plan.bytes)
             }
             guard !plans.isEmpty else { return nil }
             return Choice(
@@ -161,12 +176,24 @@ struct ShrinkView: View {
             index == 0 || choice.after != found[index - 1].after || choice.items.count != found[index - 1].items.count
         }.map(\.element)
         var notes = Self.usualNotes(model, count: 2)
-        notes.append("The sizes are estimates. Videos that are compact already, slow motion and cinematic ones are left as they are.")
+        notes.append("The sizes are estimates. Videos that are compact already, slow motion and spatial ones are left as they are.")
+        // Only those that some choice would really change.
+        let touched = choices.map(\.items).max { $0.count < $1.count } ?? []
+        let cinematic = touched.filter { $0.asset.mediaSubtypes.contains(.videoCinematic) }.count
+        let edited = touched.filter { !$0.asset.mediaSubtypes.contains(.videoCinematic) && parts[$0.id]?.isEdited == true }.count
+        if edited > 0 { notes.insert(Self.editNote(edited, of: touched.count, "videos"), at: 0) }
+        if cinematic > 0 {
+            notes.insert("\(cinematic.formatted()) of \(touched.count.formatted()) videos \(cinematic == 1 ? "is" : "are") cinematic. The blur stays, but the focus can't be changed any more in the smaller ones.", at: 0)
+        }
         // The copies need their space before the originals are gone.
         if let least = choices.map(\.after).min(), !VideoLibrary.hasSpace(for: least / 2) {
             notes.insert("There may not be enough free space for all of them. Those that don't fit are skipped.", at: 0)
         }
         phase = .choosing(choices, notes: notes)
+    }
+
+    private static func editNote(_ count: Int, of all: Int, _ name: String) -> String {
+        "\(count.formatted()) of \(all.formatted()) \(name) \(count == 1 ? "has" : "have") edits, which become permanent in the \(count == 1 ? "copy" : "copies")."
     }
 
     private func lookAtLivePhotos() async {
@@ -175,10 +202,11 @@ struct ShrinkView: View {
             phase = .impossible(items.count == 1 ? "This is already being worked on." : "They are in the trash or already being worked on.")
             return
         }
-        var found: [(item: Item, before: Int64, after: Int64)] = []
-        for item in usable {
-            if let sizes = await VideoLibrary.stillSizes(of: item.asset) { found.append((item, sizes.before, sizes.after)) }
-            guard !Task.isCancelled else { return }
+        let parts = await partsOf(usable)
+        guard !Task.isCancelled else { return }
+        let found = usable.compactMap { item -> (item: Item, before: Int64, after: Int64)? in
+            guard let part = parts[item.id], let after = part.shown, after < part.total else { return nil }
+            return (item, part.total, after)
         }
         guard !found.isEmpty else {
             phase = .impossible("iOS doesn't tell how large the parts are.")
@@ -190,8 +218,10 @@ struct ShrinkView: View {
         var notes = [isOne
             ? "The photo is copied as it is. Its movement and sound are left out."
             : "The photos are copied as they are. Their movement and sound are left out."]
-        if isOne, await VideoLibrary.isEdited(items[0].asset) {
-            notes.append("Your edits are part of the copy. They can't be taken back there, only in the original.")
+        let edited = found.filter { parts[$0.item.id]?.isEdited == true }.count
+        if edited > 0 {
+            notes.append(isOne ? "Your edits are part of the copy. They can't be taken back there, only in the original."
+                : Self.editNote(edited, of: found.count, "photos"))
         }
         if !VideoLibrary.hasSpace(for: after / 2) {
             notes.insert("There may not be enough free space for all of this. What doesn't fit is skipped.", at: 0)
@@ -232,6 +262,12 @@ struct ShrinkView: View {
             VStack(spacing: 14) {
                 if let value { ProgressLine(done: value, height: 6) } else { ProgressView().tint(.white) }
                 Text(value == nil ? "Reading" : "Loading from iCloud").foregroundColor(.subdued)
+            }
+            .frame(maxWidth: .infinity, minHeight: 180)
+        case .counting(let done, let all):
+            VStack(spacing: 14) {
+                ProgressLine(done: Double(done) / Double(max(1, all)), height: 6)
+                Text("\(done.formatted()) of \(all.formatted())").monospacedDigit().foregroundColor(.subdued)
             }
             .frame(maxWidth: .infinity, minHeight: 180)
         case .choosing(let choices, let notes):
@@ -346,6 +382,7 @@ struct ShrinkButton: View {
 /// Everything that is being made smaller, and what became of it.
 struct ShrinkListView: View {
     @ObservedObject var queue: ShrinkQueue
+    @AppStorage(BackgroundWork.settingKey) private var worksOutside = true
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -359,12 +396,27 @@ struct ShrinkListView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.top, 6)
                     } else if queue.isRunning {
-                        Text("Keep PhotoChute open. If you leave it, the current one may start again when you come back.")
+                        Text(BackgroundWork.isPossible && worksOutside
+                            ? "You can leave PhotoChute, and iOS shows the progress. If iOS stops it, the current one starts again when you come back. Closing the app from the app switcher always stops it."
+                            : "Keep PhotoChute open. If you leave it, the current one may start again when you come back.")
                             .font(.footnote).foregroundColor(.subdued)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.top, 6)
                     } else if queue.jobs.isEmpty {
                         EmptyNote(icon: "video", title: "Nothing to do", text: "What you make smaller shows up here.")
+                    }
+                    if BackgroundWork.isPossible, !queue.jobs.isEmpty {
+                        Toggle(isOn: $worksOutside) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Go on after leaving the app")
+                                Text("On trial. Applies to what you start next.").font(.footnote).foregroundColor(.subdued)
+                            }
+                        }
+                        .tint(.kept)
+                        .padding(14)
+                        .background(Color.surface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                        .padding(.top, 8)
+                        .accessibilityIdentifier("worksOutside")
                     }
                 }
                 .padding(20)
@@ -403,6 +455,20 @@ struct ShrinkListView: View {
                         .frame(width: 44, height: 44).contentShape(Rectangle())
                 }
                 .accessibilityLabel("Stop")
+            } else if case .failed = job.phase {
+                HStack(spacing: 0) {
+                    Button { queue.retry(job) } label: {
+                        Image(systemName: "arrow.clockwise").font(.subheadline.bold())
+                            .frame(width: 44, height: 44).contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Try again")
+                    .accessibilityIdentifier("shrinkRetry")
+                    Button { queue.dismiss(job.id) } label: {
+                        Image(systemName: "xmark").font(.subheadline.bold()).foregroundColor(.subdued)
+                            .frame(width: 44, height: 44).contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Remove from the list")
+                }
             }
         }
         .padding(12)

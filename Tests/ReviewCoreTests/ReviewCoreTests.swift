@@ -103,6 +103,25 @@ final class ReviewStateTests: XCTestCase {
         XCTAssertEqual(store.load().state, state)
     }
 
+    /// Which videos were made smaller is remembered for as long as they exist, also after the original is gone.
+    func testCopiesAreRemembered() throws {
+        var state = ReviewState()
+        state.addSmaller("movie", before: 1000, after: 300, copy: "small")
+        state.addSmaller("old", before: 10, after: 3)
+        state.setCopy("found", of: "old")
+        XCTAssertEqual(state.made["small"], .init(before: 1000, after: 300))
+        XCTAssertEqual(state.made["found"], .init(before: 10, after: 3))
+        state.markDeleted(["movie"])
+        XCTAssertNotNil(state.made["small"])
+        state.forget(["small"])
+        XCTAssertNil(state.made["small"])
+        // Version 1.7 only wrote down pairs.
+        try store.save(ReviewState())
+        try Data(#"{"chute":[],"smaller":{"a":{"before":9,"after":4,"copy":"b"},"c":{"before":9,"after":4,"copy":"d","isCopyGone":true}}}"#.utf8)
+            .write(to: store.url)
+        XCTAssertEqual(store.load().state.made, ["b": .init(before: 9, after: 4)])
+    }
+
     /// Undoing a compression by putting the original back and deleting the copy, in any order.
     func testAnOriginalWithoutItsCopyIsTheLastVersion() {
         var state = ReviewState()
@@ -279,6 +298,63 @@ final class DeckTests: XCTestCase {
         deck.advance(wasQueued: false, isSkipped: kept.contains)
         XCTAssertEqual(deck.current, "e")
         XCTAssertNil(Deck(scope: .all, ids: ["a", "b"], isSkipped: kept.contains).current)
+    }
+
+    /// Going on with what is left shows nothing that was decided before, in either direction.
+    func testContinuingLeavesOutWhatWasDecided() {
+        var done: Set = ["a", "c", "d"]
+        func isDone(_ id: String) -> Bool { done.contains(id) || queued.contains(id) }
+        var deck = deck("a", "b", "c", "d", "e", "f")
+        deck.continueOpen(isDone: isDone)
+        XCTAssertTrue(deck.isOnlyOpen)
+        XCTAssertEqual(deck.ids, ["b", "e", "f"])
+        XCTAssertEqual(deck.all.count, 6)
+        XCTAssertEqual(deck.current, "b")
+        XCTAssertNil(deck.previous(isQueued: isQueued))
+        // What is decided from here on can be looked at again.
+        done.insert("b")
+        deck.advance(wasQueued: false, isSkipped: isQueued)
+        XCTAssertEqual(deck.current, "e")
+        XCTAssertEqual(deck.previous(isQueued: isQueued), "b")
+        XCTAssertNil(deck.resumePoint(isDone: isDone))
+        deck.reverse(isDone: isDone, isSkipped: isQueued)
+        XCTAssertEqual(deck.ids, ["f", "e", "b"])
+        XCTAssertEqual(deck.current, "f")
+        // Picking one that was left out brings back its neighbours.
+        XCTAssertTrue(deck.jump(to: "c"))
+        XCTAssertEqual(deck.ids, ["f", "e", "d", "c", "b", "a"])
+        XCTAssertEqual(deck.current, "c")
+        deck.continueOpen(isDone: isDone)
+        XCTAssertEqual(deck.ids, ["f", "e"])
+        deck.showAll()
+        XCTAssertEqual(deck.current, "f")
+        XCTAssertEqual(deck.ids.count, 6)
+        // With nothing left, it stays as it is.
+        done = ["a", "b", "c", "d", "e", "f"]
+        deck.continueOpen(isDone: isDone)
+        XCTAssertEqual(deck.ids.count, 6)
+    }
+
+    /// A decision from before continuing can still be undone, and its item is open again.
+    func testUndoAfterContinuing() {
+        var done: Set<String> = []
+        var deck = deck("a", "b", "c", "d")
+        for id in ["a", "b"] {
+            done.insert(id)
+            deck.advance(wasQueued: false, isSkipped: isQueued)
+        }
+        deck.continueOpen { done.contains($0) }
+        XCTAssertEqual(deck.ids, ["c", "d"])
+        XCTAssertEqual(deck.undo()?.place, "b")
+        done.remove("b")
+        XCTAssertEqual(deck.current, "b")
+        XCTAssertEqual(deck.ids, ["b", "c", "d"])
+        XCTAssertNil(deck.previous(isQueued: isQueued))
+        deck.keepOnly({ $0 != "c" && $0 != "a" }, isSkipped: isQueued)
+        XCTAssertEqual(deck.ids, ["b", "d"])
+        XCTAssertEqual(deck.all, ["b", "d"])
+        deck.restart(isSkipped: isQueued)
+        XCTAssertEqual(deck.current, "b")
     }
 
     func testUndoSkipsWhatWasDeleted() {
@@ -519,6 +595,21 @@ final class LibraryTests: XCTestCase {
         XCTAssertFalse(Category.onThisDay.contains(today, today: today), "Today itself is not a memory")
     }
 
+    func testFilters() {
+        var video = MediaInfo(id: "v")
+        video.kind = .video
+        video.isScreenCapture = true
+        var shot = MediaInfo(id: "s")
+        shot.isScreenCapture = true
+        var live = MediaInfo(id: "l")
+        live.kind = .livePhoto
+        let photo = MediaInfo(id: "p")
+        func found(_ filter: MediaFilter) -> String {
+            [video, shot, live, photo].filter { filter.contains($0, isDone: $0.id == "p") }.map(\.id).joined()
+        }
+        XCTAssertEqual(MediaFilter.allCases.map(found), ["vslp", "vsl", "v", "p", "l", "s"])
+    }
+
     func testStats() {
         let june = Month(year: 2024, month: 6)
         func info(
@@ -661,7 +752,7 @@ final class SimilarTests: XCTestCase {
 
     func testBestIsOnlyNamedWhenItIsClear() {
         func quality(_ sharpness: Double, faces: Double? = nil, beauty: Double? = nil) -> Similar.Quality {
-            .init(sharpness: sharpness, faces: faces, beauty: beauty)
+            .init(sharpness: sharpness, faceCount: faces == nil ? 0 : 1, faces: faces, beauty: beauty)
         }
         XCTAssertEqual(Similar.best(of: [("a", quality(100)), ("b", quality(20))]), "a")
         XCTAssertNil(Similar.best(of: [("a", quality(100)), ("b", quality(92))]), "Too close to call")
@@ -671,10 +762,173 @@ final class SimilarTests: XCTestCase {
         XCTAssertNil(Similar.best(of: [("a", quality(0)), ("b", quality(0))]))
         XCTAssertNil(Similar.best(of: [("a", quality(5))]))
         // A crisp background doesn't make up for a blurred face.
-        let blurred = Similar.Quality(sharpness: 100, faceSharpness: 10)
-        let crisp = Similar.Quality(sharpness: 60, faceSharpness: 90)
+        let blurred = Similar.Quality(sharpness: 100, faceSharpness: 10, faceCount: 1)
+        let crisp = Similar.Quality(sharpness: 60, faceSharpness: 90, faceCount: 1)
         XCTAssertEqual(Similar.best(of: [("a", blurred), ("b", crisp)]), "b")
-        XCTAssertEqual(Similar.best(of: [("a", blurred), ("b", quality(20))]), "a", "Only if it is known for all of them")
+        XCTAssertEqual(Similar.best(of: [("a", blurred), ("b", quality(20))]), "a", "Only if most of them have one")
+        // In the last one the friend moved, so no face was found. The crisp trees behind must not make it win.
+        let missed = quality(500)
+        XCTAssertEqual(Similar.best(of: [("a", blurred), ("b", crisp), ("c", missed)]), "b")
+        XCTAssertNotEqual(Similar.best(of: [("a", crisp), ("b", crisp), ("c", crisp), ("d", missed)]), "d")
+    }
+}
+
+final class ShrinkPlanTests: XCTestCase {
+    private func levels(_ width: Int, _ height: Int, _ rate: Double, megabitsPerSecond: Double) -> [ShrinkPlan.Level] {
+        ShrinkPlan.all(for: VideoFacts(
+            width: width, height: height, framesPerSecond: rate, seconds: 60,
+            bytes: Int64(megabitsPerSecond * 1_000_000 * 60 / 8), otherRate: 100_000)).map(\.level)
+    }
+
+    func testWhatIsOffered() {
+        // Typical iPhone recordings.
+        XCTAssertEqual(levels(3840, 2160, 60, megabitsPerSecond: 53), [.light, .balanced, .strong])
+        XCTAssertEqual(levels(1920, 1080, 30, megabitsPerSecond: 8), [.light, .balanced, .strong])
+        // Already 720p, so the two smaller ones would be the same.
+        XCTAssertEqual(levels(1280, 720, 30, megabitsPerSecond: 7), [.light, .balanced])
+        // From a messenger: nothing sensible left to save.
+        XCTAssertEqual(levels(848, 480, 30, megabitsPerSecond: 1), [])
+    }
+
+    /// A video from iCloud can turn out different than expected once it is there.
+    func testNeverStrongerThanAsked() {
+        let facts = VideoFacts(
+            width: 1920, height: 1080, framesPerSecond: 60, seconds: 60, bytes: Int64(11_200_000 * 60 / 8), otherRate: 200_000)
+        XCTAssertFalse(ShrinkPlan.all(for: facts).contains { $0.level == .light }, "High quality isn't worth it here")
+        XCTAssertNil(ShrinkPlan.plan(.light, for: facts))
+        XCTAssertEqual(ShrinkPlan.plan(.strong, for: facts)?.level, .strong)
+        // Already 720p, so the strongest one falls back to the middle one.
+        let small = VideoFacts(width: 1280, height: 720, framesPerSecond: 30, seconds: 60, bytes: 52_500_000)
+        XCTAssertEqual(ShrinkPlan.plan(.strong, for: small)?.level, .balanced)
+        for seconds in [Double.nan, .infinity, 0] {
+            XCTAssertTrue(ShrinkPlan.all(for: VideoFacts(width: 1920, height: 1080, framesPerSecond: 30, seconds: seconds, bytes: 9)).isEmpty)
+        }
+    }
+
+    func testSizes() throws {
+        let facts = VideoFacts(width: 3840, height: 2160, framesPerSecond: 30, seconds: 10, bytes: 100_000_000)
+        let plans = ShrinkPlan.all(for: facts)
+        XCTAssertEqual(plans.map(\.width), [3840, 1920, 1280])
+        XCTAssertEqual(plans.map(\.height), [2160, 1080, 720])
+        XCTAssertEqual(plans[1].bitrate, 3_200_000)
+        XCTAssertEqual(plans[1].bytes, 4_000_000)
+    }
+}
+
+final class ShrinkStateTests: XCTestCase {
+    func testWhatIsSaidAboutAVideo() {
+        let large = VideoFacts(width: 1920, height: 1080, framesPerSecond: 30, seconds: 60, bytes: 100_000_000)
+        let small = VideoFacts(width: 1280, height: 720, framesPerSecond: 30, seconds: 60, bytes: 12_000_000)
+        XCTAssertEqual(ShrinkState(facts: large).kind, .open)
+        XCTAssertGreaterThan(ShrinkState(facts: large).canSave ?? 0, 80_000_000)
+        XCTAssertEqual(ShrinkState(facts: small).kind, .nothing)
+        XCTAssertEqual(ShrinkState(facts: large, isPossible: false).kind, .nothing)
+        // Made smaller once, but not as far as it goes.
+        let again = ShrinkState(facts: large, madeFrom: 300_000_000)
+        XCTAssertEqual(again.kind, .made)
+        XCTAssertNotNil(again.canSave)
+        XCTAssertNil(ShrinkState(facts: small, madeFrom: 300_000_000).canSave)
+        XCTAssertNil(ShrinkState(facts: large, hasCopy: true).canSave, "It was done already")
+        // The version before an edit goes as well.
+        var edited = large
+        edited.total = 250_000_000
+        XCTAssertEqual(ShrinkState(facts: edited).canSave, ShrinkState(facts: large).canSave! + 150_000_000)
+    }
+
+    /// What was made smaller must not be offered the same thing again.
+    func testNothingIsOfferedTwice() {
+        for (width, height, rate) in [(3840, 2160, 60.0), (3840, 2160, 30), (1920, 1080, 60), (1920, 1080, 30), (1080, 1920, 24)] {
+            let facts = VideoFacts(width: width, height: height, framesPerSecond: rate, seconds: 30, bytes: 400_000_000)
+            for plan in ShrinkPlan.all(for: facts) {
+                let result = VideoFacts(width: plan.width, height: plan.height, framesPerSecond: rate, seconds: 30, bytes: plan.bytes)
+                XCTAssertFalse(ShrinkPlan.all(for: result).contains { $0.level == plan.level }, "\(plan)")
+                if plan.level == .strong { XCTAssertEqual(ShrinkState(facts: result).kind, .nothing) }
+            }
+        }
+    }
+}
+
+final class SignatureTests: XCTestCase {
+    func testReadingTheDate() {
+        let text = "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>ExpirationDate</key><date>2026-12-30T10:00:00Z</date></dict></plist>"
+        let file = Data([0x30, 0x82, 0xFF, 0x00]) + Data(text.utf8) + Data([0xA0, 0x01])
+        let ends = Date(timeIntervalSince1970: 1_798_624_800)
+        XCTAssertEqual(Signature.expires(in: file), ends)
+        XCTAssertNil(Signature.expires(in: Data("nothing".utf8)))
+        XCTAssertNil(Signature.expires(in: Data()))
+        func hours(_ count: Double) -> Date { ends.addingTimeInterval(-count * 3600) }
+        XCTAssertEqual(Signature.reminders(before: ends, now: hours(100)), [hours(24), hours(6)])
+        XCTAssertEqual(Signature.reminders(before: ends, now: hours(10)), [hours(6)])
+        XCTAssertEqual(Signature.reminders(before: ends, now: hours(-1)), [])
+        XCTAssertTrue(Signature.isWorthTelling(ends, now: hours(100)))
+        XCTAssertFalse(Signature.isWorthTelling(ends, now: hours(24 * 300)))
+    }
+}
+
+final class BackupTests: XCTestCase {
+    private func full() -> ReviewState {
+        var state = ReviewState()
+        state.setReviewed(true, ["kept", "frame", "small", "twin1", "twin2"])
+        state.setQueued(true, ["trash", "movie"])
+        state.addSmaller("movie", before: 900, after: 300, copy: "small")
+        state.setNotSimilar(["kept", "trash"])
+        state.setPicked(["frame"], in: "burst")
+        state.markDeleted(["old"], sizes: ["old": 70])
+        return state
+    }
+
+    func testTheSameLibrary() throws {
+        let state = full()
+        let data = try Backup(state, mark: { "mark-" + $0 }).data
+        let read = try Backup.read(data)
+        let result = read.state(exists: { _ in true }, library: [])
+        XCTAssertEqual(result.missing, 0)
+        XCTAssertEqual(result.state, state)
+        var empty = ReviewState()
+        empty.merge(result.state)
+        XCTAssertEqual(empty, state, "After installing the app again, everything is back")
+        XCTAssertTrue(empty.isNotSimilar(["kept", "trash"]))
+        empty.merge(result.state)
+        XCTAssertEqual(empty, state, "Restoring twice changes nothing")
+    }
+
+    /// On a new iPhone every identifier is another one.
+    func testAnotherPhone() throws {
+        let read = try Backup.read(try Backup(full(), mark: { $0.hasPrefix("twin") ? "twins" : "mark-" + $0 }).data)
+        let library = [("K", "mark-kept"), ("T", "mark-trash"), ("M", "mark-movie"), ("S", "mark-small"), ("1", "twins"), ("2", "twins")]
+        let result = read.state(exists: { _ in false }, library: library.map { (id: $0.0, mark: $0.1) })
+        XCTAssertEqual(result.state.chute, ["T", "M"])
+        XCTAssertEqual(result.state.reviewed, ["K", "S"], "Two that look the same can't be told apart")
+        XCTAssertTrue(result.state.hasSmallerCopy("M"))
+        XCTAssertEqual(result.state.made["S"]?.before, 900)
+        XCTAssertEqual(result.state.lastVersions(among: ["M"], exists: { _ in true }), [])
+        XCTAssertTrue(result.state.pickedFrames.isEmpty)
+        XCTAssertEqual(result.state.deletedCount, 1)
+        XCTAssertEqual(result.missing, 3)
+        // Without its copy, the original counts as the last version.
+        let alone = read.state(exists: { $0 == "movie" }, library: [])
+        XCTAssertEqual(alone.state.lastVersions(among: ["movie"], exists: { _ in true }), ["movie"])
+    }
+
+    func testDecisionsMadeSinceThenStay() {
+        var now = ReviewState()
+        now.setReviewed(true, ["trash"])
+        now.setQueued(true, "kept")
+        now.markDeleted(["x", "y"], sizes: ["x": 1, "y": 2])
+        now.merge(full())
+        XCTAssertFalse(now.isQueued("trash"))
+        XCTAssertTrue(now.isQueued("kept"))
+        XCTAssertTrue(now.isQueued("movie"))
+        XCTAssertEqual(now.deletedCount, 2, "Not added up")
+    }
+
+    func testMarksAndNewerFiles() {
+        let date = Date(timeIntervalSince1970: 1_750_000_000.1234)
+        XCTAssertEqual(Backup.mark(date: date, width: 40, height: 30, isVideo: false, seconds: 0), "1750000000123 40x30")
+        XCTAssertEqual(Backup.mark(date: date, width: 40, height: 30, isVideo: true, seconds: 3.04), "1750000000123 40x30 30")
+        XCTAssertNil(Backup.mark(date: nil, width: 40, height: 30, isVideo: true, seconds: 3))
+        XCTAssertThrowsError(try Backup.read(Data(#"{"edition":2}"#.utf8))) { XCTAssertTrue($0 is Backup.Problem) }
+        XCTAssertThrowsError(try Backup.read(Data("[]".utf8)))
     }
 }
 

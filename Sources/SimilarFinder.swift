@@ -59,6 +59,16 @@ final class SimilarFinder: ObservableObject {
         }
     }
 
+    /// Looks once more at what couldn't be read, without waiting for another day.
+    func retry() {
+        guard task == nil else { return }
+        Task {
+            await scanner.forgetUnread()
+            version = nil
+            start()
+        }
+    }
+
     private func waitUntilCool() async {
         while [.serious, .critical].contains(ProcessInfo.processInfo.thermalState) {
             isPaused = true
@@ -71,30 +81,35 @@ final class SimilarFinder: ObservableObject {
 /// Does the looking, one photo at a time and away from the screen.
 private actor SimilarScanner {
     /// Results by photos and their dates of change, so only new or edited ones are looked at again.
-    private var known: [String: [SimilarGroup]] = [:]
+    private var known: [String: Known] = [:]
     private var used: Set<String> = []
-    /// Where a photo couldn't be read. Only for now, so that it is tried again another day.
-    private var incomplete: [String: Result] = [:]
+    /// If a photo couldn't be read, it is tried again another day. With thousands of them in iCloud, trying on every
+    /// visit would only cost battery.
+    private struct Known: Codable {
+        let groups: [SimilarGroup]
+        var unread = 0
+        var time = Date()
+        var isFresh: Bool { unread == 0 || abs(time.timeIntervalSinceNow) < 86_400 }
+    }
     typealias Result = (groups: [SimilarGroup], unread: Int)
     private var isLoaded = false
     private var unsaved = 0
     private let url = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("similar.json")
     /// Raised whenever the rules below change.
-    private static let edition = 2
+    private static let edition = 3
     /// Others use 0.30 to 0.40 for this kind of comparison. Apple gives no number.
     private static let limit = 0.35
 
     func groups(in assets: [PHAsset]) -> Result {
         if !isLoaded {
             isLoaded = true
-            known = (try? JSONDecoder().decode([String: [SimilarGroup]].self, from: Data(contentsOf: url))) ?? [:]
+            known = (try? JSONDecoder().decode([String: Known].self, from: Data(contentsOf: url))) ?? [:]
         }
         guard assets.count > 1 else { return ([], 0) }
         let key = Self.key(assets)
         used.insert(key)
-        if let groups = known[key] { return (groups, 0) }
-        if let result = incomplete[key] { return result }
+        if let old = known[key], old.isFresh { return (old.groups, old.unread) }
 
         var grouper = Similar.Grouper<VNFeaturePrintObservation>(limit: Self.limit) { a, b in
             var distance: Float = 0
@@ -112,15 +127,13 @@ private actor SimilarScanner {
         let groups = grouper.finish().map { ids in
             SimilarGroup(ids: ids, best: Self.best(of: ids.compactMap { byID[$0] }))
         }.sorted { (byID[$0.id]?.creationDate ?? .distantPast) < (byID[$1.id]?.creationDate ?? .distantPast) }
-        guard unread == 0 else {
-            incomplete[key] = (groups, unread)
-            return (groups, unread)
-        }
-        known[key] = groups
+        known[key] = Known(groups: groups, unread: unread)
         unsaved += 1
         if unsaved >= 200 { write() }
-        return (groups, 0)
+        return (groups, unread)
     }
+
+    func forgetUnread() { known = known.filter { $0.value.unread == 0 } }
 
     /// After everything was looked at. Drops what belongs to photos that are gone.
     func store() {
@@ -199,9 +212,8 @@ private actor SimilarScanner {
     /// Only for photos that are on the phone in good quality. A small preview would look sharp whatever it shows.
     private static func best(of assets: [PHAsset]) -> String? {
         var photos: [(id: String, quality: Similar.Quality)] = []
-        var faceCounts: Set<Int> = []
         for asset in assets {
-            let result: (Similar.Quality, Int)? = autoreleasepool {
+            let result: Similar.Quality? = autoreleasepool {
                 let wanted = min(1400, max(asset.pixelWidth, asset.pixelHeight))
                 guard let image = image(of: asset, side: 1400), let bitmap = image.cgImage,
                       Double(max(bitmap.width, bitmap.height)) >= 0.7 * Double(wanted) else { return nil }
@@ -212,24 +224,19 @@ private actor SimilarScanner {
                 // One by one, since one that fails would take the other with it.
                 try? handler(for: image)?.perform([faces])
                 try? handler(for: image)?.perform([beauty])
-                let marks = (faces.results ?? []).compactMap { $0.faceCaptureQuality.map(Double.init) }
-                let largest = (faces.results ?? []).map(\.boundingBox).max { $0.width * $0.height < $1.width * $1.height }
-                return (Similar.Quality(
+                // People far behind come and go from one photo to the next.
+                let near = (faces.results ?? []).filter { $0.boundingBox.width * $0.boundingBox.height >= 0.015 }
+                let marks = near.compactMap { $0.faceCaptureQuality.map(Double.init) }
+                let largest = near.map(\.boundingBox).max { $0.width * $0.height < $1.width * $1.height }
+                return Similar.Quality(
                     sharpness: sharpness(of: bitmap, side: 512),
                     faceSharpness: image.imageOrientation == .up ? largest.flatMap { face(in: bitmap, at: $0) } : nil,
+                    faceCount: near.count,
                     faces: marks.min(),
-                    beauty: beauty.results?.first.map { Double($0.overallScore) }), marks.count)
+                    beauty: beauty.results?.first.map { Double($0.overallScore) })
             }
             guard let result else { return nil }
-            photos.append((asset.localIdentifier, result.0))
-            faceCounts.insert(result.1)
-        }
-        // With different numbers of people, faces can't be compared.
-        if faceCounts.count > 1 {
-            for index in photos.indices {
-                photos[index].quality.faces = nil
-                photos[index].quality.faceSharpness = nil
-            }
+            photos.append((asset.localIdentifier, result))
         }
         return Similar.best(of: photos)
     }

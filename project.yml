@@ -6,8 +6,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "1.7.0"
-    CURRENT_PROJECT_VERSION: "9"
+    MARKETING_VERSION: "1.8.0"
+    CURRENT_PROJECT_VERSION: "10"
 targets:
   PhotoChute:
     type: application
@@ -33,6 +33,9 @@ targets:
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         # Lets ProMotion iPhones move cards at 120 Hz.
         CADisableMinimumFrameDurationOnPhone: true
+        # Goes on making a video smaller after the app was left (iOS 26 and later).
+        BGTaskSchedulerPermittedIdentifiers: [com.photochute.app.shrink]
+        UIBackgroundModes: [processing]
         NSPhotoLibraryUsageDescription: PhotoChute shows your photos and videos, and deletes the ones you put in the trash, only when you empty it.
         NSPhotoLibraryAddUsageDescription: PhotoChute only saves to your library when you ask it to.
   PhotoChuteUITests:

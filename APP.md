@@ -1,11 +1,11 @@
-# PhotoChute 1.7: features and design
+# PhotoChute 1.8: features and design
 
 A full description of the app as it is today, written so that someone who has never seen the code can audit it. Section 11 lists the known limits, section 12 what comes next, section 13 what became of the last audit, and section 14 gives space for feedback. Features have numbers (R1, D4 …) so feedback can point at them.
 
 | | |
 |---|---|
 | **What it is** | An iPhone app for cleaning up the photo library by swiping |
-| **Version** | 1.7.0 (build 9) |
+| **Version** | 1.8.0 (build 10) |
 | **Runs on** | iPhone, upright (the large view also turns sideways), iOS 18 or later |
 | **Built with** | SwiftUI for screens, UIKit for the card, grid and large view, Apple PhotoKit for the library, Apple Vision to compare photos (on the phone) |
 | **Outside code** | None. No accounts, ads, analytics, tracking or servers |
@@ -64,9 +64,10 @@ There is **one** view for an item. It looks and works the same whether you came 
 |---|---|---|
 | R2 | Coloured tiles | A sideways row: **On This Day** (same date in earlier years), **Screenshots**, **Longest videos**, **Similar photos**, **Short videos**, **Random**, **All items**. With counts where they are known. Hidden when empty |
 | R1 | Recents | Large card with the newest photo. Opens the last week of photos, newest first. If nothing is from this week, it is the last week that has something |
-| R1b | Continue | A second large card for the month you started last and haven't finished: "Continue June 2025, 40 of 310 reviewed". Goes to its first item that is still open. Not there if no month is half done |
+| R0 | Notice before the end | Only during the last day of a free Apple ID's 7 days: when the app stops opening, and what to do (I10) |
+| R1b | Continue | A second large card for the month you started last and haven't finished: "Continue June 2025, 40 of 310 reviewed". Shows only the items that are still open. Not there if no month is half done |
 | R3 | Months | Small covers, four in a row, January to December under each year, with name and count. A bar shows how many of its items you have reviewed, in any order and from any screen, and a green tick means all of them. Tap to start at the first day |
-| R4 | Browse a month | Hold a month for **Browse as Grid** and **Newest First** |
+| R4 | Browse a month | Hold a month for **Browse as Grid** and **Newest First**, and **Continue** if it is half done |
 
 A month's cover is chosen automatically: not a screenshot if possible, then a favourite, then a landscape photo.
 
@@ -84,20 +85,20 @@ From top to bottom: close button, title with position, trash button; date line w
 | D3b | Undo | Tap **Undo**. The only way back to something you just put in the trash. Takes back your last decision and returns to that item. Decisions about several items, such as a burst, are taken back in one step. A message says when the trash changed |
 | D4 | Order | A month from the list runs from its first day to its last. *Recents*, *All items* and most categories run newest first. *Longest videos* and *Largest files* run biggest first |
 | D5 | Always from the start | Opening a month starts at its first item. Items already in the trash are skipped, unless you tap one in a grid on purpose |
-| D5b | Continue | If the first open item is further on, a button offers **Continue at 143 of 310**. It disappears once you swipe, and doesn't show if you picked an item yourself. Also in **···**. Progress belongs to each item, so new photos with old dates are open, and jumping ahead skips nothing |
+| D5b | Continue | If the first open item is further on, a button offers **Continue, 28 left**. From then on **only those 28 are shown, in both directions**: nothing you decided before comes up when you swipe back. What you keep after that can be looked back at, until the next time you continue. **Show All Again** in **···** brings everything back, and so does picking an item from the grid. The button disappears once you swipe, and doesn't show if you picked an item yourself. Also in **···**. Progress belongs to each item, so new photos with old dates are open, and jumping ahead skips nothing |
 | D5c | Skip kept items | A switch in **···**. When on, items you already kept are passed over everywhere, except when you pick the starting point yourself |
-| D6 | Position | "12 of 80" under the title. |
-| D7 | Jump | Tap the title to see the whole set as a grid, with the current item outlined. Tap any item to go there. You can also select several there |
-| D8 | Date, time and facts | Above the card: "Dec 14, 2026 at 4:20 PM", and below it small labels: file size, and *In trash*, *Burst · 14*, *Screenshot*, *Screen recording* or *Panorama* when that applies. Three can be tapped: a video's size opens the compression choices, *Burst* opens its frames, and *In trash* takes the item out again |
+| D6 | Title and position | "12 of 80" under the title. In *All items* the title is the month of the item on screen |
+| D7 | Jump | Tap the title to see the whole set as a grid, with the current item outlined. Tap any item to go there. You can also select several there, or show only some of them (L8) |
+| D8 | Date, time and facts | Above the card: "Dec 14, 2026 at 4:20 PM", and below it small labels: file size, and *In trash*, *Made smaller*, *Has a smaller copy*, *Live*, *Burst · 14*, *Screenshot*, *Screen recording* or *Panorama* when that applies. Four can be tapped: a video's size opens the compression choices, *Live* offers to keep only the photo, *Burst* opens its frames, and *In trash* takes the item out again |
 | D9 | Favourite, album | On the date line. The album button adds the item to your own albums, takes it out again, or makes a new album. Albums used last come first |
 | D9a | ··· menu | **Share**, **Info**, and where they apply **Make Smaller** (videos), **Keep Only the Photo** (Live Photos) and **Choose Frames** (bursts). Below that, for the whole set: Continue, Show the month, Reverse Order, Skip Kept Items. Undo still works after those. **Start Over** is red, in a part of its own, and first asks, saying how many items would be forgotten. It can be undone |
-| D9c | Info | Date, time, file name, dimensions, size and a map of the place. For videos also length and **frame rate**, such as "60 fps" or "240 fps, slow motion" |
+| D9c | Info | Date, time, file name, dimensions, size and a map of the place. For videos also length and **frame rate**, such as "60 fps" or "240 fps, slow motion", and whether it was made smaller or could be |
 | D9b | From a grid | Tapping an item in any grid opens it here, in the order of that grid. After closing, the grid shows the place you ended on |
 | D10 | Full screen | Tap the card for the large view (section 6). A video carries on where it was, with the same sound setting. On closing, the deck continues from the last item looked at. **Paging past something there doesn't count as reviewed** |
 | D11 | Videos | Play automatically without sound, and repeat. The next video is prepared ahead, so it starts at once. If autoplay is switched off in iOS, a tap starts them. Play/pause, position slider, sound button |
 | D12 | Live Photos | Show a short glimpse of movement. Hold the photo or tap **Live** to play in full |
 | D13 | iCloud | Photos load on their own, with a note while only a preview is there. Photos are requested at screen size, not full size. If one fails, a **Try again** button appears. Videos load on their own too, also over mobile data if Photos allows that, and start before all of it has arrived. In Low Data Mode a video in iCloud waits for a tap |
-| D14 | The end | "June 2025 is done", with how many were kept and how many are in the trash. Offers the next older month that isn't finished, the trash if something of this set is in it, and Done. Only Undo stays below. If you jumped ahead, it says how many are not decided yet, and **Go to what's left** takes you to the first of them |
+| D14 | The end | "June 2025 is done", with how many were kept, how many are in the trash and how much space those would free. Offers the next older month that isn't finished, or the newest one if there is no older one, the trash if something of this set is in it, and Done. Only Undo stays below. If you jumped ahead, it says how many are not decided yet, and **Go to what's left** shows only those. After a part of a month, such as its videos, it offers the rest |
 
 **How a swipe is judged**
 
@@ -128,6 +129,7 @@ Only for a closer look. Opens from the item view and from the trash.
 | V2b | Film strip | A row of small pictures at the bottom. Tap one to go there. Disappears with the other controls, and when the phone is held sideways |
 | V3 | Header | Date, time and position |
 | V5 | Trash, heart | At the top right. Tap again to take the item out |
+| V7 | Compression | For a video, a line says whether it was made smaller, how much could be saved, or that it is compact already. Tap it for the choices |
 | V8 | Playback | Same controls as in the item view |
 | V9 | Hide controls | Tap once |
 | V9b | Sideways | Turn the phone to see wide photos and videos larger. Only this screen turns |
@@ -139,24 +141,27 @@ Open it from **···** or the size label in the item view, by holding a video i
 
 | # | Feature | Behaviour |
 |---|---|---|
-| S1 | Choices | Up to three, each with an estimated size: **High quality** (same resolution), **Balanced** (at most 1080p) and **Smallest** (at most 720p). Only choices that save at least a fifth are offered. A compact video gets none |
-| S1b | Several at once | The same choices with the total size before and after, using the real frame rate of videos that are on the phone. Each video goes only as far as asked, and those that are compact already are left alone. Says so if the free space may not be enough |
-| S1c | Live Photos | **Keep Only the Photo** copies the photo as it is, without its movement and sound. Also for several at once, from **···** while selecting. For one edited photo it says that the edits become permanent in the copy |
-| S2 | What stays the same | Date, time and time zone, place, camera details, file name, file type (MOV, MP4 or M4V), length, frame rate, rotation, HDR colours, sound, favourite, and your own albums. Spatial sound keeps its second track and the link between the two. On iOS 27 also caption, keywords and stars, as far as iOS lets apps write them |
+| S1 | Choices | Up to three, each with an estimated size: **High quality** (same resolution), **Balanced** (at most 1080p) and **Smallest** (at most 720p). Only choices that save at least a fifth are offered. A compact video gets none. If a video was made smaller before, it says from what size |
+| S1b | Several at once | The same choices with the total size before and after, using the real frame rate of videos that are on the phone. Each video goes only as far as asked, and those that are compact already are left alone. Says so if the free space may not be enough, and how many of them have edits that become permanent or are cinematic. Large selections show how far the check is |
+| S1c | Live Photos | **Keep Only the Photo** copies the photo as it is, without its movement and sound. Also for several at once, from **···** while selecting. It says how many have edits, which become permanent in the copy |
+| S2 | What stays the same | Date, time and time zone, place, camera details, file name, file type (MOV, MP4 or M4V), length, frame rate, rotation, HDR colours, sound, favourite, and your own albums. Spatial sound keeps its second track, the link between the two, and the notes that Photos needs for Audio Mix. On iOS 27 also caption, keywords and stars, as far as iOS lets apps write them |
 | S3 | What happens | iOS can't replace a video in place. The app saves a second, smaller video and puts the **original in the trash by itself**. Space is only freed once the trash is emptied and Recently Deleted is cleared |
 | S3b | In the background | Choose a size and carry on. A ring beside the trash button shows the progress and turns into a green tick. Tap it for the list, where each one can be stopped. They wait in line, also after the app was closed. If the phone gets hot, the next one waits until it has cooled down |
+| S3d | After leaving the app | **On trial, iOS 26 and later.** The work goes on after you leave, and iOS shows its progress on the Lock Screen. iOS may stop it at any time, and then the current video starts again when you come back. Can be switched off in the list. Hold the version number in Insights to read what iOS did |
 | S3c | Compare | Tap a finished one to switch between **Smaller** and **Original**. Zoom and the moment in the video stay the same while you switch |
-| S4 | Safety | The new file is read back before it is saved. If it is incomplete or not clearly smaller, nothing changes. Stopping also changes nothing. If the original was edited in the meantime, nothing is saved. If the app is closed at the moment of saving, it recognises the copy next time instead of making a second one. A job that was cut off several times is shown as failed. A video that is still being made smaller can't be deleted |
-| S5 | Not possible | Slow motion, cinematic and spatial videos, because they would lose their effect. The sheet says so |
-| S6 | Good to know | Uses HEVC, the format iPhones record in. PhotoChute has to stay open. If you leave it, the current video may start again when you come back. For a video in iCloud the sizes are rough until it has been loaded. Edits made in Photos become permanent in the smaller video, and the sheet warns about that. In Photos it counts as newly added, but sorts by its original date |
+| S4 | Safety | The new file is read back before it is saved. If it is incomplete or not clearly smaller, nothing changes. Stopping also changes nothing. If the original was edited in the meantime, nothing is saved. If the app is closed at the moment of saving, it recognises the copy next time instead of making a second one. A job that was cut off several times is shown as failed. Failed ones can be tried again or removed from the list. A video that is still being made smaller can't be deleted |
+| S5 | Cinematic videos | Possible. The library keeps two versions of them, and the finished one, with the blur in it, is made smaller. **The focus can't be changed any more in the smaller one**, only in the original while you have it. If iOS doesn't hand over the finished version, nothing is changed |
+| S5b | Not possible | Slow motion and spatial (3D) videos, because they would lose their effect, and Log videos, which are made for editing. The sheet says so |
+| S7 | Which ones were done | In *Videos*, *Longest videos*, *Large videos* and *Largest files*, every video says what is known about it: **Save 120 MB** (not made smaller yet), **✓ Made smaller**, **✓ Smaller, 40 MB more** (made smaller, and could go further), **Compact** (nothing to gain) or why it isn't possible. Buttons above show only one kind: *Not made smaller*, *Made smaller*, *Already compact*. The savings are estimates for the smallest choice. Copies whose original was deleted before 1.8 can't be recognised, and count by their size alone |
+| S6 | Good to know | Uses HEVC, the format iPhones record in. On iOS 18, PhotoChute has to stay open. For a video in iCloud the sizes are rough until it has been loaded. Edits made in Photos become permanent in the smaller video, and the sheet warns about that. In Photos it counts as newly added, but sorts by its original date |
 
 ### 6c. Similar photos and bursts
 
 | # | Feature | Behaviour |
 |---|---|---|
-| M1 | Groups | Photos taken within a minute of each other **that also look alike**. Compared on the phone, newest first, and shown as they are found. The result is kept, so later visits are quick. Photos that couldn't be read, mostly because they are only in iCloud, are counted below the list and tried again another time |
-| M2 | Compare | One large photo at a time, with a strip of all of them. **Zoom in once and every photo shows the same spot.** **Keep this one** marks it, and one button then says exactly what will happen: "Keep 1, trash 2". The next group follows by itself, with Undo |
-| M3 | Looks best | A star on the one with open eyes and sharp detail, but only where the difference is clear. If all of them have a face, the sharpness of the face counts, not of the background. **Nothing is chosen in advance** |
+| M1 | Groups | Photos taken within a minute of each other **that also look alike**. Compared on the phone, newest first, and shown as they are found. The result is kept, so later visits are quick. Photos that couldn't be read, mostly because they are only in iCloud, are counted below the list and tried again after a day, or when you tap **Try now** |
+| M2 | Compare | One large photo at a time, with a strip of all of them. **Zoom in once and every photo shows the same spot.** **Keep this one** marks it, and one button then says exactly what will happen: "Keep 1, trash 2". The next group follows by itself, with Undo, which also brings back what you had ticked. The title says how many groups are left |
+| M3 | Looks best | A star on the one with open eyes and sharp detail, but only where the difference is clear. If most of them show the same people, the sharpness of the faces counts, not of the background, and a photo where a face can't be made out doesn't win. People far behind don't count. **Nothing is chosen in advance** |
 | M4 | Not similar | Hold a group, or use **···**, and it never comes back |
 | M5 | Bursts | The same screen for the frames of a burst. If you keep one or more frames, those become photos of their own and the other frames go to the trash. Undo takes all of it back at once |
 
@@ -173,6 +178,7 @@ Open it from **···** or the size label in the item view, by holding a video i
 | L5 | Select | Tap **Select**, then tap or slide across items. Zooming with two fingers never selects. **Select All** takes everything shown. Then share, favourite, add to an album, make smaller or send to the trash, with Undo |
 | L6 | Long press | Review that month (Photos tab), Share, Add to Album, Make smaller (videos), Favourite, Move to trash |
 | L7 | Review these | Every grid has a button to swipe through exactly those items |
+| L8 | Show only some | Buttons above a month, year, day, album or category: **Not decided, Videos, Photos, Live Photos, Screenshots**. Only those that tell some of its items apart. Reviewing then goes through just these, and the title says so: "July 2024, videos" |
 | A1 | Main categories | Cover cards: Favourites, Videos, Screenshots, Live Photos |
 | A2 | Media types | Screen recordings, Portraits, Panoramas, Bursts, Selfies, RAW. Empty ones are hidden |
 | A3 | My albums | Your own albums, also empty ones. Items can be added and taken out (D9) |
@@ -192,7 +198,9 @@ Each card says its main point in words, and most lead to items you can review.
 | I4 | Largest months | The five months that take the most space | Each month |
 | I5 | Years | Bar chart per year, by number of items or by space. Tap a year | That year |
 | I7 | Worth a look | Busiest day, longest video | That day, item view |
-| I8 | Deleted | Total deleted through the app and its approximate size | – |
+| I8 | Deleted | Total deleted through the app and its approximate size, and the free space on the iPhone now | – |
+| I9 | Backup | **Save backup** writes what you kept, the trash and the totals to a small file, wherever you like. **Restore** adds a file to what the app knows: decisions made since then stay. On another iPhone, items are recognised by their exact time, size and length. Those that can't be told apart are left out, and it says how many | Files |
+| I10 | Stops opening in … | Only if the app was installed with a free Apple ID, whose signature lasts 7 days: when that ends, and a switch for a reminder a day and six hours before | – |
 
 - Space saved is not counted again under *Deleted*. Videos made smaller in 1.5 aren't included, because the app didn't write that down yet.
 - Until every size is known, grey outlines keep the place of the cards about size, so nothing jumps.
@@ -206,7 +214,9 @@ Each card says its main point in words, and most lead to items you can review.
 | # | Feature | Behaviour |
 |---|---|---|
 | C1 | Always there | The button at the top right shows the count, and is filled in when something is in it |
-| C2 | Contents | Grid with the number of items and total size. Tap one to view it |
+| C2 | Contents | Grid with the number of items and total size, **the latest first**. **···** changes that to *Largest*, which also shows sizes, or *Date Taken*. Tap one to view it |
+| C2b | Several at once | **Select**, tap some or all, and **Put back 3**, with Undo |
+| C2c | Free space | How much is free on the iPhone now |
 | C3 | Put back | Arrow on each tile, or **Put All Back** in **···**, with Undo |
 | C4 | Favourites warning | Says how many favourites are included |
 | C4a | Albums warning | Says how many items are in your own albums, since they disappear there too |
@@ -266,9 +276,10 @@ Each card says its main point in words, and most lead to items you can review.
 
 | What | Why |
 |---|---|
-| Trash list, kept items, photos marked as not similar, unfinished compression, deleted and saved totals | To survive a restart. If the file can't be read it is set aside, not overwritten |
-| File sizes, and how alike photos are | To avoid working them out again. iOS may clear this |
-| Tile size, skipping kept items, albums used last | Your last choice |
+| Trash list, kept items, photos marked as not similar, unfinished compression, which videos are smaller copies, deleted and saved totals | To survive a restart. If the file can't be read it is set aside, not overwritten |
+| File sizes, frame rates, and how alike photos are | To avoid working them out again. iOS may clear this |
+| Tile size, order of the trash, skipping kept items, albums used last, the reminder | Your last choice |
+| The last eight notes about work after leaving the app | To find out whether that works. Only on the phone |
 
 The app sends nothing to any server of its own. iOS itself may fetch originals from iCloud, and map images from Apple in the info sheet.
 
@@ -277,10 +288,11 @@ The app sends nothing to any server of its own. iOS itself may fetch originals f
 1. **File sizes are approximate.** They are read in a way Apple may not officially support on every iOS version, so an update could stop it. The app then shows no size. A size includes the video part of a Live Photo and any edited version.
 2. **Space isn't freed at once.** Deleted items stay in Recently Deleted for about 30 days.
 3. **iCloud:** with *Optimise iPhone Storage* on, a size is that of the original, not of what the phone holds.
-4. **Shared albums and hidden photos** aren't included.
+4. **Shared albums and hidden photos** aren't included. If you hide an item in Photos, what you decided about it is kept.
 5. **Similar photos** are found by an estimate. Some groups will be wrong, which is why nothing is chosen for you.
 6. **English only**, with dates and numbers in your region's style. Dark only, iPhone only.
-7. **Free Apple ID:** the app has to be refreshed with Sideloadly every 7 days.
+7. **Free Apple ID:** the app has to be installed again with Sideloadly every 7 days. The progress stays, as long as the app isn't deleted in between.
+8. **Free space** is what iOS reports, including what it would clear by itself. It can differ from the number in Settings.
 
 **Testing**
 
@@ -292,17 +304,11 @@ The app sends nothing to any server of its own. iOS itself may fetch originals f
 
 ## 12. What comes next
 
-Ideas for 1.8, none of them decided:
-
 | Idea | What it would do |
 |---|---|
-| Compression with the app closed | iOS 26 has a way for long work to continue. It needs care with heat and battery |
-| Filter inside a month | Only videos, or only screenshots, of one month |
-| Month summary | What was kept, deleted and saved |
-| Trash by size | Sort it, and take several out at once |
-| Free space | Show how much is free on the iPhone, and what emptying would add |
-| Backup of progress | Save the kept items and the trash to a file |
-| Reminder before the app expires | A free Apple ID's signature lasts 7 days |
+| Decide on compression with the app closed | Version 1.8 tries it out (S3d). What your iPhone reports decides whether it stays, gets better or goes |
+| Backup by itself | Save the file regularly without asking. A free Apple ID can't use iCloud directly, so this needs a folder you choose once |
+| Your ideas | From using 1.8 |
 
 **Left out on purpose**
 
@@ -322,36 +328,41 @@ Ideas for 1.8, none of them decided:
 
 | Audit point | Result |
 |---|---|
-| Items in the trash could be reached by swiping back | Fixed (D3) |
-| Undo of a burst choice, Start Over without asking | Fixed (D3b, D9a) |
-| Undo lost after Reverse Order or Skip | Fixed (D9a) |
-| Paging in the large view counted as reviewed | Changed, as you asked (D10) |
-| Frame rate in Info | Done (D9c) |
-| Second copy if the app closes while saving | Fixed (S4) |
-| Smaller copy deleted while its original is in the trash | Emptying asks first (C4c) |
-| Synced zoom when comparing photos and videos | Done (M2, S3c) |
-| Sharpness of faces, not of the background | Done (M3) |
-| Move on to the next similar group | Done (M2) |
-| Several Live Photos at once, note about edits | Done (S1c) |
-| Tappable labels, album warning, film strip | Done (D8, C4a, V2b) |
-| Outlines while Insights is measuring, wider months with large text | Done (section 8, section 10) |
-| Smoothness by photo, video and Live Photo | Done. Hold the version number in Insights |
-| Tests on iOS 18, more mixtures of swiping, undo and the large view | Done |
-| Copies marked as kept, free space checked before each video, screenshots left out of similar photos, no downloads while comparing, sound mixing with music | Were already there in 1.6 |
-| Remove the Live Photo identifier from the copy | Not done. The copy keeps the photo's file exactly as it is, and that is worth more |
-| Weekly clean-up of old entries | Done another way: each time the library loads |
+| Decided items show up again after Continue | Fixed. They are left out in both directions (D5b) |
+| Trash order, several at once | Done (C2, C2b) |
+| Backup of the progress | Done (I9) |
+| Reminder before the 7 days end | Done (I10) |
+| Compression with the app closed | On trial (S3d) |
+| Free space, month filter, month summary | Done (C2c, L8, D14) |
+| Hiding a photo in Photos made the app forget its decision | Fixed. Hidden items keep what you decided |
+| Audio Mix lost after making a video smaller | A likely cause was found and fixed: Photos needs a third track beside the two sound tracks, and that one was left behind. Please check it on a real recording |
+| A blurred face where no face is found could win as best photo | Fixed (M3) |
+| Similar photos in iCloud were tried again on every visit | Now once a day, or when you tap **Try now** (M1) |
+| Undo in similar photos lost what was ticked | Fixed (M2) |
+| Many Live Photos: no progress, no word about edits | Fixed (S1b, S1c) |
+| Failed jobs had no way to try again | Fixed (S4) |
+| Frame rate in Info could stay at "…" | Fixed. After 20 seconds it says Unknown |
+| Size in the trash was out of date after swapping items | Fixed |
+| Only older months were offered at the end | Fixed (D14) |
+| Undo of a burst leaves copies behind | Not the case. The frames are in the library already, and picking one only marks it |
+| Clean-up of old entries could empty everything | Not the case. It runs once per launch, never with limited access, and does nothing if a large part of the library seems to be missing |
+| A trashed item opened from a grid could vanish in the large view | Not the case. The item you opened always stays |
+| Emptying a trash with nothing left in it | Was handled already |
+| Film strip with a large library | Only draws what is on screen |
+| A failed job blocks its video | Not the case. It is released, and its temporary file is removed |
+| Progress is lost when the 7 days are over | Not the case. Only deleting the app does that. Installing it again over the old one keeps everything |
 
 ---
 
 ## 14. Questions for the next audit
 
-1. Are the swipes smooth? Swipe about fifty times, then hold the version number in Insights and send what it says.
-2. Is it right that swiping back passes over the trash, or do you miss seeing what you just threw away?
-3. When comparing similar photos, is it good that the next group follows by itself?
-4. Does the film strip help, or is it in the way?
-5. After making a video with spatial sound smaller, does **Audio Mix** still appear in Photos?
-6. Are captions, keywords and stars on the smaller copy?
-7. Which idea from section 12 do you want most?
+1. Make a video smaller, leave the app for a few minutes and come back. Then hold the version number in Insights and send what it says. That tells what iOS allowed.
+2. Make a cinematic video smaller. Does the copy look right, with the blur in it?
+3. After making a video with spatial sound smaller, does **Audio Mix** still appear in Photos?
+4. Are captions, keywords and stars on the smaller copy?
+5. Are the swipes smooth? The same report as in question 1 shows it, after about fifty swipes.
+6. Does "Save 120 MB" on the video tiles match what you get in the end?
+7. Is it clear that items you just kept can still be swiped back to, until you tap Continue the next time?
 
 | Feature no. | What you noticed | What you expected | How important (1–3) |
 |---|---|---|---|

@@ -2,48 +2,6 @@ import AVFoundation
 import XCTest
 @testable import ReviewCore
 
-final class ShrinkPlanTests: XCTestCase {
-    private func levels(_ width: Int, _ height: Int, _ rate: Double, megabitsPerSecond: Double) -> [ShrinkPlan.Level] {
-        ShrinkPlan.all(for: VideoFacts(
-            width: width, height: height, framesPerSecond: rate, seconds: 60,
-            bytes: Int64(megabitsPerSecond * 1_000_000 * 60 / 8), otherRate: 100_000)).map(\.level)
-    }
-
-    func testWhatIsOffered() {
-        // Typical iPhone recordings.
-        XCTAssertEqual(levels(3840, 2160, 60, megabitsPerSecond: 53), [.light, .balanced, .strong])
-        XCTAssertEqual(levels(1920, 1080, 30, megabitsPerSecond: 8), [.light, .balanced, .strong])
-        // Already 720p, so the two smaller ones would be the same.
-        XCTAssertEqual(levels(1280, 720, 30, megabitsPerSecond: 7), [.light, .balanced])
-        // From a messenger: nothing sensible left to save.
-        XCTAssertEqual(levels(848, 480, 30, megabitsPerSecond: 1), [])
-    }
-
-    /// A video from iCloud can turn out different than expected once it is there.
-    func testNeverStrongerThanAsked() {
-        let facts = VideoFacts(
-            width: 1920, height: 1080, framesPerSecond: 60, seconds: 60, bytes: Int64(11_200_000 * 60 / 8), otherRate: 200_000)
-        XCTAssertFalse(ShrinkPlan.all(for: facts).contains { $0.level == .light }, "High quality isn't worth it here")
-        XCTAssertNil(ShrinkPlan.plan(.light, for: facts))
-        XCTAssertEqual(ShrinkPlan.plan(.strong, for: facts)?.level, .strong)
-        // Already 720p, so the strongest one falls back to the middle one.
-        let small = VideoFacts(width: 1280, height: 720, framesPerSecond: 30, seconds: 60, bytes: 52_500_000)
-        XCTAssertEqual(ShrinkPlan.plan(.strong, for: small)?.level, .balanced)
-        for seconds in [Double.nan, .infinity, 0] {
-            XCTAssertTrue(ShrinkPlan.all(for: VideoFacts(width: 1920, height: 1080, framesPerSecond: 30, seconds: seconds, bytes: 9)).isEmpty)
-        }
-    }
-
-    func testSizes() throws {
-        let facts = VideoFacts(width: 3840, height: 2160, framesPerSecond: 30, seconds: 10, bytes: 100_000_000)
-        let plans = ShrinkPlan.all(for: facts)
-        XCTAssertEqual(plans.map(\.width), [3840, 1920, 1280])
-        XCTAssertEqual(plans.map(\.height), [2160, 1080, 720])
-        XCTAssertEqual(plans[1].bitrate, 3_200_000)
-        XCTAssertEqual(plans[1].bytes, 4_000_000)
-    }
-}
-
 final class VideoShrinkerTests: XCTestCase {
     private var folder: URL!
     private let here = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
@@ -131,7 +89,46 @@ final class VideoShrinkerTests: XCTestCase {
         XCTAssertTrue(places.1.values.contains { $0.hasPrefix("+48.8584") }, "The place is still in the file")
     }
 
-    /// Spatial sound comes as two tracks that belong together, of which only one is on.
+    /// Two notes for one second each, and which track they are about.
+    private func addNotes(_ name: String, about track: AVAssetWriterInput, to writer: AVAssetWriter) throws -> () -> Void {
+        let groups = try (0..<2).map { second -> AVTimedMetadataGroup in
+            let item = AVMutableMetadataItem()
+            item.identifier = AVMetadataItem.identifier(forKey: name, keySpace: .quickTimeMetadata)
+            item.dataType = kCMMetadataBaseDataType_UTF8 as String
+            item.value = "note \(second)" as NSString
+            return AVTimedMetadataGroup(items: [item], timeRange: CMTimeRange(
+                start: CMTime(value: CMTimeValue(second), timescale: 1), duration: CMTime(value: 1, timescale: 1)))
+        }
+        let format = try XCTUnwrap(groups[0].copyFormatDescription())
+        let input = AVAssetWriterInput(mediaType: .metadata, outputSettings: nil, sourceFormatHint: format)
+        let adaptor = AVAssetWriterInputMetadataAdaptor(assetWriterInput: input)
+        writer.add(input)
+        input.addTrackAssociation(withTrackOf: track, type: AVAssetTrack.AssociationType.metadataReferent.rawValue)
+        return {
+            for group in groups { XCTAssertTrue(adaptor.append(group)) }
+            input.markAsFinished()
+        }
+    }
+
+    private func notes(_ movie: AVAsset) async throws -> [String] {
+        var found: [String] = []
+        for track in try await movie.loadTracks(withMediaType: .metadata) {
+            let reader = try AVAssetReader(asset: movie)
+            let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+            let adaptor = AVAssetReaderOutputMetadataAdaptor(assetReaderTrackOutput: output)
+            reader.add(output)
+            XCTAssertTrue(reader.startReading())
+            while let group = adaptor.nextTimedMetadataGroup() {
+                for item in group.items { if let text = try await item.load(.stringValue) { found.append(text) } }
+            }
+            let about = try await track.loadAssociatedTracks(ofType: .metadataReferent)
+            XCTAssertEqual(about.map(\.mediaType), [.video])
+        }
+        return found
+    }
+
+    /// Spatial sound comes as two tracks that belong together, of which only one is on. The notes about it
+    /// run along in a track of their own, without which Photos offers no Audio Mix.
     func testTwoSoundTracksStayLinked() async throws {
         let source = AVURLAsset(url: here.deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("UITests/Media/video-big.MOV"))
@@ -154,8 +151,13 @@ final class VideoShrinkerTests: XCTestCase {
         writer.add(AVAssetWriterInputGroup(inputs: [pairs[1].0, pairs[2].0], defaultInput: pairs[1].0))
         XCTAssertTrue(pairs[2].0.canAddTrackAssociation(withTrackOf: pairs[1].0, type: kind))
         pairs[2].0.addTrackAssociation(withTrackOf: pairs[1].0, type: kind)
+        let writeNotes = [
+            try addNotes("com.apple.quicktime.sound-note", about: pairs[0].0, to: writer),
+            try addNotes("com.apple.quicktime.cinematic-note", about: pairs[0].0, to: writer),
+        ]
         XCTAssertTrue(writer.startWriting() && reader.startReading())
         writer.startSession(atSourceTime: .zero)
+        writeNotes.forEach { $0() }
         await withTaskGroup(of: Void.self) { group in
             for (index, pair) in pairs.enumerated() {
                 nonisolated(unsafe) let (input, output) = pair
@@ -193,6 +195,9 @@ final class VideoShrinkerTests: XCTestCase {
             XCTAssertEqual(links, 1)
             XCTAssertTrue(groups.contains { $0.trackIDs.count == 2 })
         }
+        let texts = (try await notes(before), try await notes(after))
+        XCTAssertEqual(texts.0.count, 4)
+        XCTAssertEqual(texts.1, ["note 0", "note 1"], "Without the ones that only made sense with separate depth")
     }
 
     func testStoppingLeavesNothing() async throws {

@@ -245,6 +245,17 @@ enum PhotoLibrary {
         return options
     }
 
+    /// Which of these exist, also if they are hidden in Photos or inside a burst.
+    static func existing(_ ids: some Collection<String>) async -> Set<String> {
+        guard !ids.isEmpty else { return [] }
+        let options = allFrames
+        options.includeHiddenAssets = true
+        var found: Set<String> = []
+        PHAsset.fetchAssets(withLocalIdentifiers: Array(ids), options: options)
+            .enumerateObjects { asset, _, _ in found.insert(asset.localIdentifier) }
+        return found
+    }
+
     // MARK: Changes
 
     /// Deletes everything in one change, so iOS asks once and it all succeeds or all fails.

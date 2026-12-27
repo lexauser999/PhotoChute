@@ -65,7 +65,14 @@ struct ScopeGrid: View {
     var onPick: ((Item) -> Void)?
     /// Looks like the other tabs. There, tapping an item is the way into reviewing.
     var isTab = false
+    /// Everything, and what the choice at the top leaves of it.
+    @State private var all: [Item]?
     @State private var items: [Item]?
+    @State private var part = MediaFilter.all
+    /// For videos, the choice is about their size instead.
+    @State private var kind: ShrinkState.Kind?
+    @State private var choices: [MediaFilter] = []
+    @ObservedObject private var videos: VideoStates
     @State private var toast: Toast?
     @State private var sheet: Sheet?
     @State private var isSelecting = false
@@ -78,12 +85,26 @@ struct ScopeGrid: View {
         var id: Int { if case .albums = self { return 0 } else { return 1 } }
     }
 
+    init(
+        model: GalleryModel, feed: LibraryFeed, scope: Scope, isDeck: Bool = false, focus: String? = nil, isTab: Bool = false,
+        onPick: ((Item) -> Void)? = nil
+    ) {
+        self.model = model
+        self.feed = feed
+        self.scope = scope
+        self.isDeck = isDeck
+        self.focus = focus
+        self.isTab = isTab
+        self.onPick = onPick
+        videos = model.videos
+    }
+
     var body: some View {
         if isTab {
-            content.page("Photos", model: model) { if items?.isEmpty == false { selectButton.font(.headline).frame(minHeight: 44) } }
+            content.page("Photos", model: model) { if all?.isEmpty == false { selectButton.font(.headline).frame(minHeight: 44) } }
         } else {
             content.toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) { if items?.isEmpty == false { selectButton } }
+                ToolbarItem(placement: .navigationBarTrailing) { if all?.isEmpty == false { selectButton } }
                 // Behind a title there is a trash button already.
                 if onPick == nil { ToolbarItem(placement: .navigationBarTrailing) { StatusButtons(model: model) } }
             }
@@ -93,12 +114,15 @@ struct ScopeGrid: View {
     private var content: some View {
         ZStack(alignment: .bottom) {
             if let items {
-                if items.isEmpty {
+                if items.isEmpty, all?.isEmpty == false {
+                    EmptyNote(icon: "line.3.horizontal.decrease", title: "None of these", text: "Choose something else above.")
+                } else if items.isEmpty {
                     EmptyNote(icon: "photo.on.rectangle", title: "Nothing here", text: "Matching photos and videos will show up here.")
                 } else {
                     GridView(
-                        model: model, items: items, version: version, hasMonths: scope == .all, bottomSpace: 84,
-                        isSelecting: $isSelecting, selected: $selected, scope: scope,
+                        model: model, items: items, version: version, hasMonths: scope == .all, topSpace: hasChips ? 52 : 0,
+                        bottomSpace: 84, videoVersion: scope.isAboutSize ? videos.version : 0,
+                        isSelecting: $isSelecting, selected: $selected, scope: scope, part: part,
                         focus: focus, onPick: onPick
                     )
                     .ignoresSafeArea(edges: isTab ? [.bottom, .horizontal] : .all)
@@ -112,17 +136,66 @@ struct ScopeGrid: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay(alignment: .top) { if hasChips { chips } }
         .background(Color.canvas.ignoresSafeArea())
         .task(id: Version(library: model.version, isReversed: isDeck ? model.deck?.isReversed : nil)) {
-            items = isDeck ? (model.deck?.ids ?? []).compactMap { model.item($0) } : model.items(in: scope)
-            version = UUID()
+            let found = isDeck ? (model.deck?.all ?? []).compactMap { model.item($0) } : model.items(in: scope)
+            all = found
+            // Only what tells some of them apart.
+            choices = isTab || scope.isAboutSize ? [] : MediaFilter.allCases.filter { filter in
+                if filter == .open { return true }
+                let count = found.reduce(0) { $0 + (filter.contains($1.info, isDone: false) ? 1 : 0) }
+                return filter == .all || (count > 0 && count < found.count)
+            }
+            if !choices.contains(part) { part = .all }
+            narrow()
+            if scope.isAboutSize { await videos.look(at: found) }
         }
+        .onChange(of: part) { _, _ in narrow() }
+        .onChange(of: kind) { _, _ in narrow() }
+        .onChange(of: videos.version) { _, _ in if kind != nil { narrow() } }
+        .onChange(of: model.decisions) { _, _ in if part == .open || kind != nil { narrow() } }
         .sheet(item: $sheet) { sheet in
             switch sheet {
             case .albums(let items): AlbumPicker(items: items, model: model) { toast = Toast($0) }
             case .shrink(let items): ShrinkView(items: items, model: model) { if isSelecting { endOrStart() } }
             }
         }
+    }
+
+    private var hasChips: Bool { all?.isEmpty == false && (scope.isAboutSize || !choices.isEmpty) }
+
+    private func narrow() {
+        items = all?.filter { item in
+            if let kind { return videos.state(of: item)?.kind == kind }
+            return part.contains(item.info, isDone: model.isDone(item.id))
+        }
+        version = UUID()
+        // What can't be seen any more must not go along with the rest.
+        if !selected.isEmpty { selected.formIntersection(items?.map(\.id) ?? []) }
+    }
+
+    private var chips: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                if scope.isAboutSize {
+                    Chip(text: "All", isOn: kind == nil) { kind = nil }
+                    ForEach(ShrinkState.Kind.allCases, id: \.self) { choice in
+                        Chip(text: choice.title, isOn: kind == choice) { kind = choice }
+                            .accessibilityIdentifier("filter-\(choice.rawValue)")
+                    }
+                } else {
+                    ForEach(choices) { choice in
+                        Chip(text: choice.title, isOn: part == choice) { part = choice }
+                            .accessibilityIdentifier("filter-\(choice.rawValue)")
+                    }
+                }
+            }
+            .padding(.horizontal, 12)
+        }
+        .dynamicTypeSize(...DynamicTypeSize.xLarge)
+        .frame(height: 52)
+        .background(Color.canvas.opacity(0.92))
     }
 
     private var selectButton: some View {
@@ -174,8 +247,11 @@ struct ScopeGrid: View {
             .padding(8)
             .background(.ultraThinMaterial, in: Capsule())
             .padding(12)
-        } else if onPick == nil, !isTab {
-            Button { model.review(scope) } label: {
+        } else if onPick == nil, !isTab, !items.isEmpty {
+            // As shown, because a mix would come out differently the second time.
+            Button {
+                if part == .all, kind == nil { model.review(scope) } else { model.review(scope, part: part, ids: items.map(\.id)) }
+            } label: {
                 Label("Review \(itemCount(items.count))", systemImage: "hand.draw.fill")
                     .font(.headline.monospacedDigit()).foregroundColor(.black)
                     .padding(.horizontal, 24).frame(minHeight: 52)

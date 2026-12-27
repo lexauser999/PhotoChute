@@ -145,7 +145,9 @@ struct ViewerView: View {
 
     private var bottom: some View {
         VStack(spacing: 10) {
-            if !state.labels.isEmpty { names }
+            if !state.labels.isEmpty { names } else if let item = model.item(state.id), item.info.kind == .video {
+                VideoStateButton(item: item, model: model)
+            }
             MediaBar(media: state.media).padding(.horizontal, 16)
             // Held sideways, the photo needs the room.
             if state.ids.count > 1, state.labels.isEmpty, height != .compact {
@@ -533,10 +535,18 @@ private final class ZoomScrollView: UIScrollView, UIScrollViewDelegate {
 
 struct InfoView: View {
     let item: Item
+    let model: GalleryModel
+    @ObservedObject private var videos: VideoStates
     @State private var name: String?
     @State private var bytes: Int64?
     @State private var frameRate: String?
     @Environment(\.dismiss) private var dismiss
+
+    init(item: Item, model: GalleryModel) {
+        self.item = item
+        self.model = model
+        videos = model.videos
+    }
 
     var body: some View {
         NavigationStack {
@@ -551,6 +561,7 @@ struct InfoView: View {
                         row("Frame rate", frameRate ?? "…")
                     }
                     if let bytes { row("Size", "About \(sizeText(bytes))") }
+                    if let state = videos.state(of: item) { row("Compression", state.text(for: item.asset)) }
                 }
                 .listRowBackground(Color.surface)
                 if let coordinate = item.asset.location?.coordinate {
@@ -579,6 +590,7 @@ struct InfoView: View {
             }.value
             bytes = await SizeIndex.shared.sizes(of: [asset])[item.id]
         }
+        .task { await videos.look(at: [item]) }
         .task {
             guard item.info.kind == .video else { return }
             let rate = await VideoLibrary.frameRate(of: item.asset, allowDownload: true).flatMap(frameRateText)

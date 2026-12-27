@@ -118,13 +118,15 @@ jobs:
           - group: deck
             tests: test1Swiping test3LibraryAndViewer
           - group: months
-            tests: test2MonthAndJumping
+            tests: test2MonthAndJumping test8Filters
           - group: insights
             tests: test6Insights test7MakingAVideoSmaller
           - group: media
             tests: test4AlbumsAndMedia test5LivePhoto test9EmptyingTheChute
           - group: new
             tests: test8SimilarPhotos test8Albums test8LargeText test8SeveralVideos
+          - group: care
+            tests: test8Backup test8EndOfSignature
           # The oldest iOS the app runs on. Only the older machines still have a simulator for it.
           - group: ios18
             os: macos-15

@@ -1,74 +1,18 @@
 import AVFoundation
 import VideoToolbox
 
-/// What decides how much smaller a video can get.
-struct VideoFacts: Equatable {
-    /// As stored, before it is turned upright.
-    var width: Int
-    var height: Int
-    var framesPerSecond: Double
-    var seconds: Double
-    var bytes: Int64
-    /// Sound and everything else that is copied unchanged, in bits per second.
-    var otherRate: Double = 0
-}
-
-struct ShrinkPlan: Equatable, Identifiable {
-    enum Level: String, CaseIterable, Codable { case light, balanced, strong }
-
-    let level: Level
-    let width: Int
-    let height: Int
-    let bitrate: Int
-    /// An estimate. Calm videos often come out smaller.
-    let bytes: Int64
-    var id: Level { level }
-
-    /// Only plans that save at least a fifth. A video that is already compact gets none,
-    /// because squeezing it again would mostly cost quality.
-    static func all(for facts: VideoFacts) -> [ShrinkPlan] {
-        // A damaged file can have no proper length.
-        guard facts.seconds.isFinite, facts.seconds > 0, facts.width > 1, facts.height > 1 else { return [] }
-        var plans: [ShrinkPlan] = []
-        for level in Level.allCases {
-            let short = Double(min(facts.width, facts.height))
-            // Bits per second for a 1080p video with 30 frames, and the longest allowed short side.
-            let (base, limit): (Double, Double) = {
-                switch level {
-                case .light: return (5_500_000, .infinity)
-                case .balanced: return (3_200_000, 1080)
-                case .strong: return (3_200_000, 720)
-                }
-            }()
-            let scale = min(1, limit / max(1, short))
-            // The encoder needs even sizes.
-            let width = Int((Double(facts.width) * scale / 2).rounded()) * 2
-            let height = Int((Double(facts.height) * scale / 2).rounded()) * 2
-            let load = Double(width * height) * max(1, facts.framesPerSecond) / (1920 * 1080 * 30)
-            // Larger pictures need fewer bits for each pixel.
-            let bitrate = base * pow(load, 0.75)
-            let bytes = Int64((bitrate + facts.otherRate) * facts.seconds / 8)
-            guard Double(bytes) <= 0.8 * Double(facts.bytes), bytes < plans.last?.bytes ?? .max else { continue }
-            plans.append(ShrinkPlan(level: level, width: width, height: height, bitrate: Int(bitrate), bytes: bytes))
-        }
-        return plans
-    }
-
-    /// The level someone asked for, or a gentler one if the file turned out different than expected.
-    /// Never a stronger one, because the original goes to the trash afterwards.
-    static func plan(_ level: Level, for facts: VideoFacts) -> ShrinkPlan? {
-        let order = Level.allCases
-        return all(for: facts).last { order.firstIndex(of: $0.level)! <= order.firstIndex(of: level)! }
-    }
-}
-
 /// Encodes a video again in HEVC. The sound is copied as it is, and the date, place and camera
 /// details move along. Frame rate, rotation and HDR colours stay the same.
 enum VideoShrinker {
-    enum Failure: Error { case noPicture, stereo, log, notSmaller, incomplete }
+    enum Failure: Error { case noPicture, stereo, log, depth, notSmaller, incomplete }
 
     static func facts(of asset: AVAsset, bytes: Int64) async throws -> VideoFacts {
-        guard let picture = try await asset.loadTracks(withMediaType: .video).first else { throw Failure.noPicture }
+        let pictures = try await asset.loadTracks(withMediaType: .video)
+        guard let picture = pictures.first else { throw Failure.noPicture }
+        // Cinematic videos exist twice: as filmed, with a second picture that holds the depth, and finished, with the
+        // blur in it. From the first one, the blur would be missing.
+        let depth = try await asset.loadTracks(withMediaType: AVMediaType(rawValue: "auxv"))
+        guard pictures.count == 1, depth.isEmpty else { throw Failure.depth }
         // Only one of the two eyes would survive.
         if try await picture.load(.mediaCharacteristics).contains(.containsStereoMultiviewVideo) { throw Failure.stereo }
         for format in try await picture.load(.formatDescriptions) {
@@ -92,14 +36,17 @@ enum VideoShrinker {
         progress: @escaping @Sendable (Double) -> Void
     ) async throws {
         do {
-            do {
-                try await write(asset, facts: facts, plan: plan, to: url, type: type, progress: progress)
-            } catch {
-                // Several sound tracks are linked to each other. If the file can't take the links, the sound matters more.
-                let sounds = try await asset.loadTracks(withMediaType: .audio).count
-                guard sounds > 1, !Task.isCancelled, !(error is Failure) else { throw error }
-                try? FileManager.default.removeItem(at: url)
-                try await write(asset, facts: facts, plan: plan, to: url, type: type, linksSound: false, progress: progress)
+            // If the file can't take everything, picture and sound matter most.
+            var extras = Extras.all
+            while true {
+                do {
+                    try await write(asset, facts: facts, plan: plan, to: url, type: type, extras: extras, progress: progress)
+                    break
+                } catch {
+                    guard !Task.isCancelled, !(error is Failure), let less = try await fewer(extras, for: asset) else { throw error }
+                    extras = less
+                    try? FileManager.default.removeItem(at: url)
+                }
             }
             if let date { try MovieDates.set(date, in: url) }
             try await check(url, against: asset, facts: facts)
@@ -109,14 +56,28 @@ enum VideoShrinker {
         }
     }
 
+    private enum Extras { case all, onlyLinks, none }
+
+    /// Nil if leaving something out makes no difference.
+    private static func fewer(_ extras: Extras, for asset: AVAsset) async throws -> Extras? {
+        if extras == .none { return nil }
+        let notes = try await asset.loadTracks(withMediaType: .metadata)
+        if extras == .all, !notes.isEmpty { return .onlyLinks }
+        let sounds = try await asset.loadTracks(withMediaType: .audio)
+        return sounds.count > 1 ? Extras.none : nil
+    }
+
+    /// The finished version of a cinematic video is an ordinary one, and must not claim to be anything else.
+    private static func isCinematic(_ name: String?) -> Bool { name?.contains("cinematic") == true }
+
     private static func write(
-        _ asset: AVAsset, facts: VideoFacts, plan: ShrinkPlan, to url: URL, type: AVFileType, linksSound: Bool = true,
+        _ asset: AVAsset, facts: VideoFacts, plan: ShrinkPlan, to url: URL, type: AVFileType, extras: Extras,
         progress: @escaping @Sendable (Double) -> Void
     ) async throws {
         guard let picture = try await asset.loadTracks(withMediaType: .video).first else { throw Failure.noPicture }
         let reader = try AVAssetReader(asset: asset)
         let writer = try AVAssetWriter(outputURL: url, fileType: type)
-        writer.metadata = try await asset.load(.metadata)
+        writer.metadata = try await asset.load(.metadata).filter { !isCinematic($0.identifier?.rawValue) }
 
         let (formats, turn, timescale, notes) = try await picture.load(
             .formatDescriptions, .preferredTransform, .naturalTimeScale, .metadata)
@@ -179,6 +140,19 @@ enum VideoShrinker {
             pairs.append((input, AVAssetReaderTrackOutput(track: track, outputSettings: nil)))
             sounds.append((track, input))
         }
+        var copied = [(track: picture, input: input)] + sounds
+        // Notes that run along with the picture. Audio Mix in Photos needs the one about spatial sound.
+        let along = try await asset.loadTracks(withMediaType: .metadata)
+        for track in extras == .all ? along : [] {
+            guard let format = try await track.load(.formatDescriptions).first else { continue }
+            let names = CMMetadataFormatDescriptionGetIdentifiers(format) as? [String] ?? []
+            let input = AVAssetWriterInput(mediaType: .metadata, outputSettings: nil, sourceFormatHint: format)
+            let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+            // Some kinds of file have no room for them.
+            guard !names.contains(where: isCinematic), writer.canAdd(input), reader.canAdd(output) else { continue }
+            pairs.append((input, output))
+            copied.append((track, input))
+        }
         for (input, output) in pairs {
             input.expectsMediaDataInRealTime = false
             guard writer.canAdd(input), reader.canAdd(output) else { throw Failure.incomplete }
@@ -186,7 +160,7 @@ enum VideoShrinker {
             reader.add(output)
         }
 
-        if linksSound, sounds.count > 1 { try await link(sounds, of: asset, in: writer) }
+        if extras != .none { try await link(copied, sounds: sounds, of: asset, in: writer) }
 
         guard writer.startWriting() else { throw writer.error ?? Failure.incomplete }
         guard reader.startReading() else {
@@ -210,11 +184,11 @@ enum VideoShrinker {
     }
 
     /// Spatial sound comes with a plain stereo track, and players have to know that only one of them is to be heard
-    /// and which one replaces the other.
+    /// and which one replaces the other. Notes say which track they are about.
     private static func link(
-        _ sounds: [(track: AVAssetTrack, input: AVAssetWriterInput)], of asset: AVAsset, in writer: AVAssetWriter
+        _ copied: [(track: AVAssetTrack, input: AVAssetWriterInput)], sounds: [(track: AVAssetTrack, input: AVAssetWriterInput)],
+        of asset: AVAsset, in writer: AVAssetWriter
     ) async throws {
-        func input(_ id: CMPersistentTrackID) -> AVAssetWriterInput? { sounds.first { $0.track.trackID == id }?.input }
         for group in try await asset.load(.trackGroups) {
             let members = sounds.filter { group.trackIDs.contains(NSNumber(value: $0.track.trackID)) }
             guard members.count > 1 else { continue }
@@ -226,12 +200,13 @@ enum VideoShrinker {
             let new = AVAssetWriterInputGroup(inputs: members.map(\.input), defaultInput: first)
             if writer.canAdd(new) { writer.add(new) }
         }
-        let kind = AVAssetTrack.AssociationType.audioFallback
-        for sound in sounds {
-            for other in try await sound.track.loadAssociatedTracks(ofType: kind) {
-                if let fallback = input(other.trackID),
-                   sound.input.canAddTrackAssociation(withTrackOf: fallback, type: kind.rawValue) {
-                    sound.input.addTrackAssociation(withTrackOf: fallback, type: kind.rawValue)
+        for (track, input) in copied {
+            for kind in try await track.load(.availableTrackAssociationTypes) {
+                for other in try await track.loadAssociatedTracks(ofType: kind) {
+                    if let target = copied.first(where: { $0.track.trackID == other.trackID })?.input,
+                       input.canAddTrackAssociation(withTrackOf: target, type: kind.rawValue) {
+                        input.addTrackAssociation(withTrackOf: target, type: kind.rawValue)
+                    }
                 }
             }
         }
@@ -268,7 +243,8 @@ enum VideoShrinker {
                                     progress(share)
                                 }
                             }
-                            return input.append(sample)
+                            // Some tracks have gaps, which come as empty pieces.
+                            return CMSampleBufferGetNumSamples(sample) == 0 || input.append(sample)
                         }
                         guard !hasMore else { continue }
                         if writer.status == .writing { input.markAsFinished() }

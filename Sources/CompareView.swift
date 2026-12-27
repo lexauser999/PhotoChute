@@ -12,6 +12,8 @@ struct CompareView: View {
     let onDone: (Set<String>) -> Bool
     /// Only for photos that the app put together itself.
     var onNotSimilar: (() -> Bool)?
+    /// Someone has begun to choose here.
+    var onTouch: () -> Void = {}
 
     @StateObject private var state: ViewerState
     @State private var kept: Set<String>
@@ -20,12 +22,13 @@ struct CompareView: View {
 
     init(
         title: String, items: [Item], kept: Set<String> = [], best: String? = nil,
-        onNotSimilar: (() -> Bool)? = nil, onDone: @escaping (Set<String>) -> Bool
+        onNotSimilar: (() -> Bool)? = nil, onTouch: @escaping () -> Void = {}, onDone: @escaping (Set<String>) -> Bool
     ) {
         self.title = title
         self.items = items
         self.best = best
         self.onNotSimilar = onNotSimilar
+        self.onTouch = onTouch
         self.onDone = onDone
         let byID = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         _kept = State(initialValue: kept)
@@ -163,6 +166,7 @@ struct CompareView: View {
 
     private func toggle() {
         Haptics.tick()
+        onTouch()
         if kept.remove(state.id) == nil { kept.insert(state.id) }
     }
 
@@ -211,6 +215,8 @@ struct SimilarView: View {
     @State private var isOpen = false
     /// The group being compared. The next one takes its place without going back to the list.
     @State private var current: Group?
+    /// What was ticked in groups that are done, for Undo.
+    @State private var chosen: [String: Set<String>] = [:]
     @State private var toast: Toast?
 
     /// What is left of a group after leaving out the trash.
@@ -262,9 +268,15 @@ struct SimilarView: View {
                 }
                 ForEach(groups) { row($0) }
                 if finder.unread > 0, finder.progress == nil {
-                    Text("\(finder.unread == 1 ? "1 photo" : "\(finder.unread.formatted()) photos") couldn't be compared, probably because only a small version is on this iPhone. The rest is in iCloud.")
-                        .font(.footnote.monospacedDigit()).foregroundColor(.subdued)
-                        .accessibilityIdentifier("similarUnread")
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("\(finder.unread == 1 ? "1 photo" : "\(finder.unread.formatted()) photos") couldn't be compared, probably because only a small version is on this iPhone. The rest is in iCloud. They are tried again after a day.")
+                            .font(.footnote.monospacedDigit()).foregroundColor(.subdued)
+                            .accessibilityIdentifier("similarUnread")
+                        Button { finder.retry() } label: {
+                            Text("Try now").font(.subheadline.weight(.semibold)).padding(.horizontal, 16).frame(minHeight: 44)
+                        }
+                        .buttonStyle(TileButtonStyle(radius: 22))
+                    }
                 }
             }
             .padding(16)
@@ -325,15 +337,18 @@ struct SimilarView: View {
 
     private func compare(_ group: Group, left: Int) -> some View {
         CompareView(
-            title: left > 1 ? "Similar photos, \(left.formatted()) groups" : "Similar photos", items: group.items,
-            // A favourite was chosen before, so it starts out as kept.
-            kept: Set(group.items.filter { model.isFavourite($0) }.map(\.id)), best: group.best,
+            title: left > 1 ? "Similar photos, \(left.formatted()) groups left" : "Similar photos", items: group.items,
+            // A favourite was chosen before, so it starts out as kept. After Undo, it is what was ticked then.
+            kept: chosen[group.id] ?? Set(group.items.filter { model.isFavourite($0) }.map(\.id)), best: group.best,
             onNotSimilar: {
                 let next = self.next(after: group)
                 setApart(group)
                 return show(next)
-            }
+            },
+            // From here on, Undo in the message could be taken for one about this group.
+            onTouch: { toast = nil }
         ) { kept in
+            chosen[group.id] = kept
             let next = self.next(after: group)
             let action = model.sort(group.items, keeping: kept)
             // Those that stay were chosen on purpose, so they don't come up again.

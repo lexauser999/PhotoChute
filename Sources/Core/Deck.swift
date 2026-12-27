@@ -43,7 +43,12 @@ struct Deck {
     }
 
     let scope: Scope
+    /// Only one kind of item of the scope, if someone chose that.
+    let part: MediaFilter
+    /// What swiping goes through.
     private(set) var ids: [String]
+    /// The whole set. More than `ids` once someone goes on with only what is left.
+    private(set) var all: [String]
     private(set) var isReversed: Bool
     /// Equal to the number of items once everything has been seen.
     private(set) var position: Int
@@ -55,9 +60,14 @@ struct Deck {
     /// Another one whenever the items change.
     private(set) var version = UUID()
 
-    init(scope: Scope, ids: [String], isReversed: Bool = false, from first: String? = nil, isSkipped: Test) {
+    init(
+        scope: Scope, part: MediaFilter = .all, ids: [String], isReversed: Bool = false, from first: String? = nil,
+        isSkipped: Test
+    ) {
         self.scope = scope
+        self.part = part
         self.ids = isReversed ? ids.reversed() : ids
+        self.all = self.ids
         self.isReversed = isReversed
         startsAtChoice = first != nil
         let all = self.ids
@@ -68,6 +78,41 @@ struct Deck {
     /// Where this ended, also if that item is in the trash.
     var last: String? { trail.last ?? (position > 0 ? ids[position - 1] : nil) }
     var hasMoved: Bool { !trail.isEmpty || !actions.isEmpty }
+    /// Going through what was left, without what had been decided before.
+    var isOnlyOpen: Bool { ids.count < all.count }
+
+    /// Goes on with what is still open, and leaves out everything else in both directions.
+    /// What is decided from then on can still be swiped back to.
+    mutating func continueOpen(isDone: Test) {
+        let open = all.filter { !isDone($0) }
+        guard !open.isEmpty else { return }
+        ids = open
+        version = UUID()
+        trail = []
+        position = 0
+        startsAtChoice = false
+    }
+
+    /// The whole set again, at the same place.
+    mutating func showAll() {
+        guard isOnlyOpen else { return }
+        let place = current
+        ids = all
+        version = UUID()
+        position = place.flatMap { ids.firstIndex(of: $0) } ?? ids.count
+    }
+
+    /// Items that are open again have to be reachable again.
+    private mutating func bringBack(_ action: Action) {
+        guard isOnlyOpen else { return }
+        let open = action.changes.filter { !$0.wasQueued && !$0.wasReviewed }.map(\.id) + [action.place].compactMap { $0 }
+        let shown = Set(ids).union(open)
+        guard shown.count > ids.count else { return }
+        let place = current
+        ids = all.filter(shown.contains)
+        version = UUID()
+        position = place.flatMap { ids.firstIndex(of: $0) } ?? ids.count
+    }
 
     /// The item passed last. After a jump it is simply the one before. What is in the trash has left the deck,
     /// so nobody can swipe back to it.
@@ -130,6 +175,7 @@ struct Deck {
     /// Returns to the item decided last, wherever it is, and says how everything was before.
     mutating func undo() -> Action? {
         guard let action = actions.popLast() else { return nil }
+        bringBack(action)
         if let place = action.place, let index = ids.firstIndex(of: place) {
             trail = trail.lastIndex(of: place).map { Array(trail[..<$0]) } ?? []
             position = index
@@ -141,12 +187,15 @@ struct Deck {
     mutating func take(_ items: [String]) -> Action? {
         let wanted = Set(items)
         guard let index = actions.lastIndex(where: { Set($0.changes.map(\.id)) == wanted }) else { return nil }
-        return actions.remove(at: index)
+        let action = actions.remove(at: index)
+        bringBack(action)
+        return action
     }
 
     /// The other way round, from the first item that is still open. Everything can still be undone.
     mutating func reverse(isDone: Test, isSkipped: Test) {
         ids.reverse()
+        all.reverse()
         isReversed.toggle()
         version = UUID()
         trail = []
@@ -162,6 +211,7 @@ struct Deck {
 
     /// Back to the first item. Everything can still be undone.
     mutating func restart(isSkipped: Test) {
+        showAll()
         trail = []
         position = ids.firstIndex { !isSkipped($0) } ?? ids.count
     }
@@ -169,6 +219,8 @@ struct Deck {
     /// Returns false if the item isn't part of this deck.
     @discardableResult
     mutating func jump(to id: String) -> Bool {
+        // Someone who picks an item that was left out wants to see its neighbours too.
+        if isOnlyOpen, !ids.contains(id), all.contains(id) { showAll() }
         guard let index = ids.firstIndex(of: id) else { return false }
         if index != position {
             position = index
@@ -182,6 +234,7 @@ struct Deck {
         let isCurrentGone = current.map { !exists($0) } ?? false
         position = ids[..<position].filter(exists).count
         ids = ids.filter(exists)
+        all = all.filter(exists)
         version = UUID()
         trail = trail.filter(exists)
         actions = actions.compactMap { action in

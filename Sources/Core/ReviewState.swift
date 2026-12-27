@@ -13,6 +13,12 @@ struct ReviewState: Codable, Equatable {
         var isCopyGone: Bool?
     }
 
+    /// What a smaller copy was made from. Kept for as long as the copy exists.
+    struct Made: Codable, Equatable {
+        let before: Int64
+        let after: Int64
+    }
+
     /// Counts something without making two states differ.
     struct Counter: Equatable {
         private(set) var value = 0
@@ -32,6 +38,8 @@ struct ReviewState: Codable, Equatable {
     private(set) var deletedBytes: Int64 = 0
     /// Originals with a smaller copy, by identifier.
     private(set) var smaller: [String: Smaller] = [:]
+    /// Smaller copies, by their own identifier, to tell later which videos were made smaller already.
+    private(set) var made: [String: Made] = [:]
     /// The same, added up, once the originals are gone.
     private(set) var shrunkCount = 0
     private(set) var shrunkBefore: Int64 = 0
@@ -49,7 +57,7 @@ struct ReviewState: Codable, Equatable {
 
     private enum CodingKeys: String, CodingKey {
         case chute, places, deletedCount, deletedBytes, smaller, shrunkCount, shrunkBefore, shrunkAfter
-        case notSimilar, pickedFrames
+        case notSimilar, pickedFrames, made
     }
 
     func isQueued(_ id: String) -> Bool { queued.contains(id) }
@@ -107,10 +115,15 @@ struct ReviewState: Codable, Equatable {
 
     mutating func addSmaller(_ id: String, before: Int64, after: Int64, copy: String? = nil) {
         smaller[id] = Smaller(before: before, after: after, copy: copy)
+        if let copy { made[copy] = Made(before: before, after: after) }
     }
 
     /// For what an older version left out.
-    mutating func setCopy(_ copy: String, of id: String) { smaller[id]?.copy = copy }
+    mutating func setCopy(_ copy: String, of id: String) {
+        guard let pair = smaller[id] else { return }
+        smaller[id]?.copy = copy
+        made[copy] = Made(before: pair.before, after: pair.after)
+    }
 
     /// Originals whose smaller copy is gone, or about to go. Deleting them would lose the last version.
     func lastVersions(among ids: [String], exists: (String) -> Bool) -> [String] {
@@ -192,6 +205,7 @@ struct ReviewState: Codable, Equatable {
 
     /// Nothing was saved if the smaller copy was deleted.
     private mutating func forgetCopies(_ gone: Set<String>) {
+        if !made.isEmpty { for id in gone { made[id] = nil } }
         for (id, pair) in smaller where pair.copy.map(gone.contains) == true {
             if isQueued(id) { smaller[id]?.isCopyGone = true } else { smaller[id] = nil }
         }
@@ -199,7 +213,8 @@ struct ReviewState: Codable, Equatable {
 
     /// Everything that is written down, to find out what of it is still in the library.
     var known: Set<String> {
-        reviewed.union(chute).union(smaller.keys).union(smaller.values.compactMap { $0.isCopyGone == true ? nil : $0.copy })
+        reviewed.union(chute).union(smaller.keys).union(made.keys)
+            .union(smaller.values.compactMap { $0.isCopyGone == true ? nil : $0.copy })
     }
 
     /// Forgets items that were deleted while the app was closed. Returns whether anything changed.
@@ -215,6 +230,55 @@ struct ReviewState: Codable, Equatable {
         notSimilar.removeAll { $0.filter(exists).count < 2 }
         indexGroups()
         return self != old
+    }
+
+    // MARK: Moving to another place
+
+    /// The same with other identifiers. Items without a new one are left out.
+    func renamed(_ name: (String) -> String?) -> ReviewState {
+        var new = ReviewState()
+        new.chute = chute.compactMap(name)
+        new.queued = Set(new.chute)
+        new.reviewed = Set(reviewed.compactMap(name))
+        new.places = places
+        (new.deletedCount, new.deletedBytes) = (deletedCount, deletedBytes)
+        (new.shrunkCount, new.shrunkBefore, new.shrunkAfter) = (shrunkCount, shrunkBefore, shrunkAfter)
+        for (id, pair) in smaller {
+            guard let id = name(id) else { continue }
+            var pair = pair
+            if let copy = pair.copy {
+                pair.copy = name(copy)
+                // Not found, so it can't be relied on.
+                if pair.copy == nil { pair.isCopyGone = true }
+            }
+            new.smaller[id] = pair
+        }
+        for (id, entry) in made { if let id = name(id) { new.made[id] = entry } }
+        new.notSimilar = notSimilar.map { $0.compactMap(name) }.filter { $0.count > 1 }
+        for (burst, frames) in pickedFrames {
+            let found = frames.compactMap(name)
+            if found.count == frames.count { new.pickedFrames[burst] = found }
+        }
+        new.indexGroups()
+        return new
+    }
+
+    /// Adds what a backup knows. Whatever was decided here since then stays.
+    mutating func merge(_ other: ReviewState) {
+        let new = other.chute.filter { !isDone($0) }
+        reviewed.formUnion(other.reviewed.filter { !isQueued($0) })
+        setQueued(true, new)
+        // Totals only grow, so the larger ones are the newer ones. Adding them up would count twice.
+        if other.deletedCount + other.shrunkCount > deletedCount + shrunkCount {
+            (deletedCount, deletedBytes) = (other.deletedCount, other.deletedBytes)
+            (shrunkCount, shrunkBefore, shrunkAfter) = (other.shrunkCount, other.shrunkBefore, other.shrunkAfter)
+        }
+        smaller.merge(other.smaller) { mine, _ in mine }
+        made.merge(other.made) { mine, _ in mine }
+        pickedFrames.merge(other.pickedFrames) { mine, _ in mine }
+        places.merge(other.places) { mine, _ in mine }
+        for group in other.notSimilar { setNotSimilar(group) }
+        reopened.raise()
     }
 
     // MARK: Kept items as a file
@@ -244,6 +308,11 @@ extension ReviewState {
         shrunkAfter = try value(.shrunkAfter, 0)
         notSimilar = try value(.notSimilar, [])
         pickedFrames = try value(.pickedFrames, [:])
+        made = try value(.made, [:])
+        // Version 1.7 only wrote down pairs.
+        for pair in smaller.values where pair.isCopyGone != true {
+            if let copy = pair.copy, made[copy] == nil { made[copy] = Made(before: pair.before, after: pair.after) }
+        }
         queued = Set(chute)
         indexGroups()
     }

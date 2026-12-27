@@ -63,11 +63,32 @@ final class ShrinkQueue: ObservableObject {
     private var current: (id: UUID, task: Task<Void, Never>)?
     /// iOS may stop the work once the app is left. It then starts again instead of failing.
     private var wasLeft = false
+    /// It didn't work with the app closed, so it isn't tried again before someone comes back.
+    private var hasStoppedOutside = false
+    private let outside = BackgroundWork.shared
 
     init() {
         let center = NotificationCenter.default
         center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor [weak self] in self?.wasLeft = true }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.wasLeft = true
+                if self.current != nil { self.outside.left(self.progress) }
+            }
+        }
+        center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.hasStoppedOutside = false
+                self.outside.cameBack(self.progress, isRunning: self.current != nil)
+                // Whoever comes back and leaves again wants it to go on once more.
+                if self.isRunning { self.outside.begin(text: self.summary) }
+            }
+        }
+        outside.onStop = { [weak self] in
+            guard let self else { return }
+            self.hasStoppedOutside = true
+            if UIApplication.shared.applicationState == .background { self.current?.task.cancel() }
         }
         for name in [UIApplication.didBecomeActiveNotification, ProcessInfo.thermalStateDidChangeNotification] {
             center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
@@ -88,6 +109,7 @@ final class ShrinkQueue: ObservableObject {
     private var saved: [Saved] = []
 
     private func remember() {
+        outside.show(progress, text: summary)
         let open = jobs.filter { !$0.isOver }.map { Saved(item: $0.item.id, work: $0.work) }
         guard open != saved else { return }
         saved = open
@@ -143,6 +165,11 @@ final class ShrinkQueue: ObservableObject {
     }
 
     var isRunning: Bool { jobs.contains { !$0.isOver } }
+    /// For the Lock Screen.
+    private var summary: String {
+        let done = jobs.filter(\.isOver).count
+        return jobs.count == 1 ? jobs[0].item.moment : "\(min(done + 1, jobs.count).formatted()) of \(jobs.count.formatted())"
+    }
     var progress: Double { jobs.isEmpty ? 0 : jobs.reduce(0) { $0 + $1.progress } / Double(jobs.count) }
 
     /// Its file is still being read, so it can't be deleted yet.
@@ -153,8 +180,18 @@ final class ShrinkQueue: ObservableObject {
             jobs.removeAll { $0.item.id == item.id }
             jobs.append(ShrinkJob(item: item, work: work))
         }
+        // Only something someone just started may go on after the app was left.
+        if isRunning { outside.begin(text: summary) }
         next()
     }
+
+    /// Once more, after something went wrong.
+    func retry(_ job: ShrinkJob) {
+        guard let item = model?.item(job.item.id) else { return dismiss(job.id) }
+        add([item], job.work)
+    }
+
+    func dismiss(_ id: UUID) { jobs.removeAll { $0.id == id && $0.isOver } }
 
     func stop(_ id: UUID) {
         guard jobs.first(where: { $0.id == id })?.canStop == true else { return }
@@ -170,22 +207,31 @@ final class ShrinkQueue: ObservableObject {
         let isHot = state == .serious || state == .critical
         let job = jobs.first { $0.phase == .waiting }
         isTooHot = isHot && job != nil
-        guard UIApplication.shared.applicationState != .background, !isHot, let job else {
+        if job == nil { outside.end() }
+        let mayRun = UIApplication.shared.applicationState != .background || (outside.isActive && !hasStoppedOutside)
+        guard mayRun, !isHot, let job else {
             UIApplication.shared.isIdleTimerDisabled = false
             return
         }
         // The screen going dark would stop the work.
         UIApplication.shared.isIdleTimerDisabled = true
-        wasLeft = false
-        let background = UIApplication.shared.beginBackgroundTask { [weak self] in
+        wasLeft = UIApplication.shared.applicationState == .background
+        let hold = Hold()
+        hold.begin { [weak self] in
+            // With the newer way of going on, this short one isn't needed any more.
+            if self?.outside.isActive == true { return hold.end() }
             self?.wasLeft = true
             self?.current?.task.cancel()
         }
         current = (job.id, Task {
             let result = await run(job)
+            if case .waiting = result, UIApplication.shared.applicationState == .background {
+                hasStoppedOutside = true
+                outside.end(isDone: false)
+            }
             set(result, for: job.id)
             current = nil
-            UIApplication.shared.endBackgroundTask(background)
+            hold.end()
             UserDefaults.standard.removeObject(forKey: Self.startsKey)
             if case .done(let before, let after, _, let isQueued) = result {
                 finished.send("\(sizeText(before)) is now \(sizeText(after))." + (isQueued ? " The original is in the trash." : ""))
@@ -193,6 +239,22 @@ final class ShrinkQueue: ObservableObject {
             if case .done = result, !jobs.contains(where: { $0.phase == .waiting }) { Haptics.success() }
             next()
         })
+    }
+
+    /// The few seconds iOS always gives to finish something.
+    @MainActor
+    private final class Hold {
+        private var id = UIBackgroundTaskIdentifier.invalid
+
+        func begin(_ onEnd: @escaping @MainActor () -> Void) {
+            id = UIApplication.shared.beginBackgroundTask { MainActor.assumeIsolated { onEnd() } }
+        }
+
+        func end() {
+            guard id != .invalid else { return }
+            UIApplication.shared.endBackgroundTask(id)
+            id = .invalid
+        }
     }
 
     /// Does nothing if the job was stopped, because it has left the list by then.
@@ -214,9 +276,12 @@ final class ShrinkQueue: ObservableObject {
             return .failed("Spatial videos would lose their depth, so they can't be made smaller here.")
         } catch VideoShrinker.Failure.log {
             return .failed("Log videos are made for editing, so they can't be made smaller here.")
+        } catch VideoShrinker.Failure.depth {
+            return .failed("iOS only handed over the version without the blur, so nothing was changed.")
         } catch let problem as Problem {
             return wasLeft && problem == .notLoaded ? .waiting : .failed(problem.rawValue)
         } catch {
+            if wasLeft { outside.note("stopped with \((error as NSError).domain) \((error as NSError).code)") }
             return wasLeft ? .waiting : .failed("Nothing was changed. \(error.localizedDescription)")
         }
     }
@@ -237,8 +302,9 @@ final class ShrinkQueue: ObservableObject {
             }
         }
         try Task.checkCancellation()
-        guard let movie else { throw Problem.notLoaded }
-        let facts = try await VideoShrinker.facts(of: movie, bytes: VideoLibrary.bytes(of: movie.url))
+        let loaded = try await source(movie, of: asset)
+        defer { if let file = loaded.temporary { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) } }
+        let (movie, facts) = (loaded.movie, loaded.facts)
         guard let plan = ShrinkPlan.plan(level, for: facts) else { throw VideoShrinker.Failure.notSmaller }
         let name = await Task.detached { VideoLibrary.name(of: asset) }.value
         guard let type = VideoLibrary.type(of: name) else { throw Problem.unknownType }
@@ -253,7 +319,26 @@ final class ShrinkQueue: ObservableObject {
                 if let self, case .working = self.jobs.first(where: { $0.id == job.id })?.phase { self.set(.working(value), for: job.id) }
             }
         }
-        return try await finish(job, file: file, name: name, before: facts.bytes, traits: traits)
+        // An edited or cinematic video is kept twice, and both leave with the original.
+        let total = await VideoLibrary.parts(of: [asset])[asset.localIdentifier]?.total ?? 0
+        return try await finish(job, file: file, name: name, before: max(total, facts.bytes), traits: traits)
+    }
+
+    /// What is to be made smaller, and what is known about it.
+    private func source(_ movie: AVURLAsset?, of asset: PHAsset) async throws -> (movie: AVURLAsset, facts: VideoFacts, temporary: URL?) {
+        do {
+            guard let movie else { throw asset.mediaSubtypes.contains(.videoCinematic) ? VideoShrinker.Failure.depth : Problem.notLoaded }
+            return (movie, try await VideoShrinker.facts(of: movie, bytes: VideoLibrary.bytes(of: movie.url)), nil)
+        } catch VideoShrinker.Failure.depth {
+            guard let finished = try await VideoLibrary.finishedMovie(of: asset) else { throw VideoShrinker.Failure.depth }
+            do {
+                let facts = try await VideoShrinker.facts(of: finished, bytes: VideoLibrary.bytes(of: finished.url))
+                return (finished, facts, finished.url)
+            } catch {
+                try? FileManager.default.removeItem(at: finished.url.deletingLastPathComponent())
+                throw error
+            }
+        }
     }
 
     /// The photo itself is copied as it is, so it loses nothing but the movement and the sound.
@@ -292,273 +377,4 @@ final class ShrinkQueue: ObservableObject {
         if let copy { await VideoLibrary.copyNotes(from: asset.localIdentifier, to: copy) }
         return .done(before: before, after: after, copy: copy, isQueued: isQueued)
     }
-}
-
-/// PhotoKit side of making things smaller. Its change block runs on a background queue.
-enum VideoLibrary {
-    /// Edits are included. The file is only read, never changed. Nil if it is only in iCloud and may not be loaded.
-    static func movie(
-        of asset: PHAsset, allowDownload: Bool, isOriginal: Bool = false,
-        progress: @escaping @Sendable (Double) -> Void = { _ in }
-    ) async -> AVURLAsset? {
-        let answer = Answer()
-        return await withTaskCancellationHandler {
-            await withCheckedContinuation { (done: CheckedContinuation<AVURLAsset?, Never>) in
-                guard answer.begin(done) else { return }
-                let options = PHVideoRequestOptions()
-                options.version = isOriginal ? .original : .current
-                options.deliveryMode = .highQualityFormat
-                options.isNetworkAccessAllowed = allowDownload
-                options.progressHandler = { value, _, _, _ in progress(value) }
-                answer.request = PHImageManager.default().requestAVAsset(forVideo: asset, options: options) { movie, _, _ in
-                    answer.finish(movie as? AVURLAsset)
-                }
-            }
-        } onCancel: { answer.cancel() }
-    }
-
-    /// As it was recorded, so slow motion tells its real number. From iCloud, only as much as needed is read.
-    static func frameRate(of asset: PHAsset, allowDownload: Bool) async -> Double? {
-        var found: AVAsset? = await movie(of: asset, allowDownload: false, isOriginal: true)
-        if found == nil, allowDownload {
-            let options = PHVideoRequestOptions()
-            options.version = .original
-            options.deliveryMode = .automatic
-            options.isNetworkAccessAllowed = true
-            let streamed: Streamed = await withCheckedContinuation { done in
-                PHImageManager.default().requestPlayerItem(forVideo: asset, options: options) { item, _ in
-                    done.resume(returning: Streamed(asset: item?.asset))
-                }
-            }
-            found = streamed.asset
-        }
-        guard let picture = try? await found?.loadTracks(withMediaType: .video).first,
-              let rate = try? await picture.load(.nominalFrameRate) else { return nil }
-        return Double(rate)
-    }
-
-    private struct Streamed: @unchecked Sendable { let asset: AVAsset? }
-
-    /// Answers exactly once, also if iOS stays silent after a request was cancelled.
-    private final class Answer: @unchecked Sendable {
-        private let lock = NSLock()
-        private var done: CheckedContinuation<AVURLAsset?, Never>?
-        private var isOver = false
-        private var id: PHImageRequestID?
-
-        var request: PHImageRequestID? {
-            get { lock.withLock { id } }
-            set {
-                let isLate = lock.withLock { id = newValue; return isOver }
-                if isLate, let newValue { PHImageManager.default().cancelImageRequest(newValue) }
-            }
-        }
-
-        /// Returns false if it was cancelled before it began.
-        func begin(_ continuation: CheckedContinuation<AVURLAsset?, Never>) -> Bool {
-            let isLate: Bool = lock.withLock {
-                if !isOver { done = continuation }
-                return isOver
-            }
-            if isLate { continuation.resume(returning: nil) }
-            return !isLate
-        }
-
-        func finish(_ movie: AVURLAsset?) {
-            let waiting: CheckedContinuation<AVURLAsset?, Never>? = lock.withLock {
-                isOver = true
-                defer { done = nil }
-                return done
-            }
-            waiting?.resume(returning: movie)
-        }
-
-        func cancel() {
-            if let request { PHImageManager.default().cancelImageRequest(request) }
-            finish(nil)
-        }
-    }
-
-    /// What a copy takes over. If any of it changes meanwhile, the copy is out of date.
-    struct Traits: Equatable {
-        let date: Date?
-        let latitude: Double?
-        let longitude: Double?
-        let seconds: Double
-        let width: Int
-        let height: Int
-        let files: [String]
-    }
-
-    static func traits(of id: String) async -> Traits? {
-        await Task.detached {
-            guard let asset = PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject else { return nil }
-            // An edit adds files, and changing it again changes their size.
-            let files = PHAssetResource.assetResources(for: asset)
-                .map { "\($0.type.rawValue) \($0.originalFilename) \(SizeIndex.bytes(of: $0) ?? 0)" }.sorted()
-            return Traits(
-                date: asset.creationDate, latitude: asset.location?.coordinate.latitude,
-                longitude: asset.location?.coordinate.longitude, seconds: asset.duration,
-                width: asset.pixelWidth, height: asset.pixelHeight, files: files)
-        }.value
-    }
-
-    static func isEdited(_ asset: PHAsset) async -> Bool {
-        await Task.detached { PHAssetResource.assetResources(for: asset).contains { $0.type == .adjustmentData } }.value
-    }
-
-    /// With some room to spare, because a full iPhone stops working properly.
-    static func hasSpace(for bytes: Int64) -> Bool {
-        let folder = FileManager.default.temporaryDirectory
-        guard let free = try? folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
-            .volumeAvailableCapacityForImportantUsage, free > 0 else { return true }
-        return free > 2 * bytes + 300_000_000
-    }
-
-    /// The photo of a Live Photo, with edits if there are any, under its own name.
-    static func still(of asset: PHAsset) async throws -> (file: URL, name: String) {
-        let all = await Task.detached { PHAssetResource.assetResources(for: asset) }.value
-        guard let photo = all.first(where: { $0.type == .fullSizePhoto }) ?? all.first(where: { $0.type == .photo }) else {
-            throw CocoaError(.fileNoSuchFile)
-        }
-        let original = all.first { $0.type == .photo }?.originalFilename ?? "Photo.HEIC"
-        let type = (photo.originalFilename as NSString).pathExtension
-        let name = photo.type == .photo
-            ? original : ((original as NSString).deletingPathExtension as NSString).appendingPathExtension(type) ?? original
-        let file = try temporaryFile(name)
-        do {
-            let options = PHAssetResourceRequestOptions()
-            options.isNetworkAccessAllowed = true
-            try await PHAssetResourceManager.default().writeData(for: photo, toFile: file, options: options)
-            // Read back, because the original goes to the trash afterwards.
-            guard let source = CGImageSourceCreateWithURL(file as CFURL, nil), CGImageSourceGetStatus(source) == .statusComplete,
-                  CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                      kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 256,
-                  ] as CFDictionary) != nil else { throw CocoaError(.fileReadCorruptFile) }
-        } catch {
-            try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
-            throw error
-        }
-        return (file, name)
-    }
-
-    /// How large a Live Photo is, and how large without its movement.
-    static func stillSizes(of asset: PHAsset) async -> (before: Int64, after: Int64)? {
-        guard let before = await SizeIndex.shared.sizes(of: [asset])[asset.localIdentifier] else { return nil }
-        let after = await Task.detached { stillResource(of: asset).flatMap { SizeIndex.bytes(of: $0) } }.value
-        return after.flatMap { $0 < before ? (before, $0) : nil }
-    }
-
-    /// With edits if there are any.
-    private static func stillResource(of asset: PHAsset) -> PHAssetResource? {
-        let all = PHAssetResource.assetResources(for: asset)
-        return all.first { $0.type == .fullSizePhoto } ?? all.first { $0.type == .photo }
-    }
-
-    static func bytes(of file: URL) -> Int64 {
-        Int64((try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0)
-    }
-
-    static func name(of asset: PHAsset) -> String {
-        PHAssetResource.assetResources(for: asset).first { $0.type == .video }?.originalFilename ?? "Video.MOV"
-    }
-
-    /// The same type as before, so the name stays true.
-    static func type(of name: String) -> AVFileType? {
-        switch (name as NSString).pathExtension.lowercased() {
-        case "mov", "qt": return .mov
-        case "mp4": return .mp4
-        case "m4v": return .m4v
-        default: return nil
-        }
-    }
-
-    static func temporaryFile(_ name: String) throws -> URL {
-        let folder = ShareExport.folder.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        return folder.appendingPathComponent("video").appendingPathExtension((name as NSString).pathExtension)
-    }
-
-    /// iOS can't replace an item in place, so this adds a new one with the same details, in the same albums.
-    /// Returns its identifier, which `willSave` is told before anything is saved.
-    static func save(
-        _ file: URL, as type: PHAssetResourceType, named name: String, like asset: PHAsset, isFavourite: Bool,
-        willSave: @escaping @Sendable (String) -> Void
-    ) async throws -> String? {
-        let albums = PHAssetCollection.fetchAssetCollectionsContaining(asset, with: .album, options: nil)
-        let created = Created()
-        try await PHPhotoLibrary.shared().performChanges {
-            let request = PHAssetCreationRequest.forAsset()
-            let options = PHAssetResourceCreationOptions()
-            options.originalFilename = name
-            options.shouldMoveFile = true
-            request.addResource(with: type, fileURL: file, options: options)
-            request.creationDate = asset.creationDate
-            request.location = asset.location
-            request.isFavorite = isFavourite
-            guard let new = request.placeholderForCreatedAsset else { return }
-            created.id = new.localIdentifier
-            willSave(new.localIdentifier)
-            albums.enumerateObjects { album, _, _ in
-                if album.assetCollectionSubtype == .albumRegular, album.canPerform(.addContent) {
-                    PHAssetCollectionChangeRequest(for: album)?.addAssets([new] as NSArray)
-                }
-            }
-        }
-        return created.id
-    }
-
-    /// Caption, keywords and stars, which apps can only read and write since iOS 27. The tools this is built with
-    /// don't know them yet, so everything is asked for by name, and only used if it is there.
-    /// On its own and after the copy was saved, so that nothing here can harm the copy.
-    static func copyNotes(from original: String, to copy: String) async {
-        await Task.detached {
-            func asset(_ id: String) -> PHAsset? { PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject }
-            func value(_ key: String, of object: NSObject) -> Any? {
-                object.responds(to: NSSelectorFromString(key)) ? object.value(forKey: key) : nil
-            }
-            guard let old = asset(original), let new = asset(copy) else { return }
-            let details = value("extendedMetadata", of: old) as? NSObject
-            let caption = details.flatMap { value("caption", of: $0) as? String } ?? ""
-            let keywords = details.flatMap { value("keywords", of: $0) as? [String] } ?? []
-            let stars = (value("rating", of: old) as? NSNumber)?.intValue ?? 0
-            guard !caption.isEmpty || !keywords.isEmpty || stars != 0 else { return }
-            try? await PHPhotoLibrary.shared().performChanges {
-                let request = PHAssetChangeRequest(for: new)
-                if !caption.isEmpty, request.responds(to: NSSelectorFromString("setCaption:")) {
-                    request.setValue(caption, forKey: "caption")
-                }
-                if stars != 0, request.responds(to: NSSelectorFromString("setRating:")) {
-                    request.setValue(NSNumber(value: stars), forKey: "rating")
-                }
-                let add = NSSelectorFromString("addKeyword:")
-                if request.responds(to: add) { for word in keywords { request.perform(add, with: word) } }
-            }
-        }.value
-    }
-
-    static var canCopyNotes: Bool {
-        PHAsset.instancesRespond(to: NSSelectorFromString("extendedMetadata"))
-            && ["setCaption:", "setRating:", "addKeyword:"].allSatisfy {
-                PHAssetChangeRequest.instancesRespond(to: NSSelectorFromString($0))
-            }
-    }
-
-    /// Frame rates of videos that are on the phone, as many as can be read in a few seconds.
-    static func frameRates(of assets: [PHAsset], within seconds: Double) async -> [String: Double] {
-        let end = Date().addingTimeInterval(seconds)
-        var found: [String: Double] = [:]
-        for start in stride(from: 0, to: assets.count, by: 6) where Date() < end && !Task.isCancelled {
-            await withTaskGroup(of: (String, Double?).self) { group in
-                for asset in assets[start..<min(start + 6, assets.count)] {
-                    group.addTask { (asset.localIdentifier, await frameRate(of: asset, allowDownload: false)) }
-                }
-                for await (id, rate) in group { found[id] = rate }
-            }
-        }
-        return found
-    }
-
-    /// Written inside the change block and only read once that is over.
-    private final class Created: @unchecked Sendable { var id: String? }
 }
