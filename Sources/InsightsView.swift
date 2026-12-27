@@ -33,7 +33,6 @@ struct InsightsView: View {
                             placeholder("Largest months", rows: 5)
                         }
                         if stats.years.count > 1 { years(stats) }
-                        records(stats)
                         cleaned
                         card("Backup", note: nil) { BackupCard(model: model) }
                         lasting
@@ -111,10 +110,8 @@ struct InsightsView: View {
             (.oldScreenshots, "Screenshots over a year old", "camera.viewfinder"),
             (.shortVideos, "Videos under 3 seconds", "timer"),
             (.category(.screenRecordings), "Screen recordings", "record.circle"),
-            (.largeVideos, "Videos over 100 MB", "video"),
         ]
-        // Large videos can only be listed once every size has been read.
-        let found = all.filter { stats.targets[$0.scope] != nil && ($0.scope != .largeVideos || isMeasured) }
+        let found = all.filter { stats.targets[$0.scope] != nil }
         if !model.items.isEmpty {
             card("Good places to start", note: nil) {
                 VStack(spacing: 0) {
@@ -128,6 +125,12 @@ struct InsightsView: View {
                         .foregroundColor(.white).frame(minHeight: 48).contentShape(Rectangle())
                     }
                     .accessibilityIdentifier("insight-similar")
+                    if let videos = stats.groups[.videos] {
+                        row("Videos to make smaller", total: videos, scope: .category(.videos)) {
+                            Image(systemName: "arrow.down.right.and.arrow.up.left").frame(width: 28)
+                        }
+                        .accessibilityIdentifier("insight-videos")
+                    }
                     ForEach(found, id: \.scope) { place in
                         row(place.title, total: stats.targets[place.scope], scope: place.scope) {
                             Image(systemName: place.icon).frame(width: 28)
@@ -271,6 +274,12 @@ struct InsightsView: View {
                 }
             }
             .frame(height: 180)
+            if let busiest = stats.busiestDay {
+                NavigationLink(value: Scope.day(busiest.month, busiest.day)) {
+                    fact("Busiest day", "\(busiest.month.dayText(busiest.day)), \(itemCount(busiest.count))")
+                }
+                .accessibilityIdentifier("busiestDay")
+            }
         }
     }
 
@@ -283,25 +292,6 @@ struct InsightsView: View {
             if let year = value.as(String.self), shown.contains(year) {
                 // At its natural width, since the last label would otherwise be cut off.
                 AxisValueLabel { Text(year).fixedSize() }.foregroundStyle(Color.subdued)
-            }
-        }
-    }
-
-    @ViewBuilder private func records(_ stats: LibraryStats) -> some View {
-        if stats.busiestDay != nil || stats.longestVideo != nil {
-            card("Worth a look", note: nil) {
-                VStack(spacing: 0) {
-                    if let busiest = stats.busiestDay {
-                        NavigationLink(value: Scope.day(busiest.month, busiest.day)) {
-                            fact("Busiest day", "\(busiest.month.dayText(busiest.day)), \(itemCount(busiest.count))")
-                        }
-                    }
-                    if let longest = stats.longestVideo, let item = model.item(longest.id) {
-                        Button { model.review(.longestVideos, from: item.id) } label: {
-                            fact("Longest video", durationText(longest.duration))
-                        }
-                    }
-                }
             }
         }
     }

@@ -116,9 +116,9 @@ jobs:
       matrix:
         include:
           - group: similar
-            tests: test8EndOfSignature test8SimilarPhotos
+            tests: test8EndOfSignature test8SimilarPhotos test8SilentPictures
           - group: backup
-            tests: test8Backup
+            tests: test8Backup test8StoppingAll
           - group: media
             tests: test4AlbumsAndMedia test5LivePhoto test9EmptyingTheChute
           - group: deck
@@ -129,12 +129,14 @@ jobs:
             tests: test6Insights test7MakingAVideoSmaller
           - group: new
             tests: test8Albums test8LargeText test8SeveralVideos
+          - group: trouble
+            tests: test8SilentVideos test9FullPhone
           # The oldest iOS the app runs on. Only the older machines still have a simulator for it.
           - group: ios18
             os: macos-15
             xcode: 26
             ios: iOS-18
-            tests: test1Swiping test4AlbumsAndMedia
+            tests: test1Swiping test4AlbumsAndMedia test8SeveralVideos
           - group: ios26
             os: macos-26
             xcode: 26

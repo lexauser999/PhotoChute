@@ -45,7 +45,6 @@ struct LibraryStats {
     /// Sets that are usually worth a look.
     private(set) var targets: [Scope: Total] = [:]
     private(set) var busiestDay: (month: Month, day: Int, count: Int)?
-    private(set) var longestVideo: MediaInfo?
 
     var totalBytes: Int64 { groups.values.reduce(0) { $0 + $1.bytes } }
 
@@ -65,10 +64,6 @@ struct LibraryStats {
             groups[Group(info), default: Total()].add(size)
             months[info.month, default: Total()].add(size)
             for scope in Target.scopes(of: info, now: now) { targets[scope, default: Total()].add(size) }
-            if info.kind == .video, size ?? 0 >= Target.largeVideo { targets[.largeVideos, default: Total()].add(size) }
-            if info.kind == .video {
-                if info.duration > longestVideo?.duration ?? 0 { longestVideo = info }
-            }
             guard info.date != nil else { continue }
             perYear[info.month.year, default: Total()].add(size)
             perDay[Day(month: info.month, day: info.day), default: 0] += 1
@@ -89,7 +84,6 @@ struct LibraryStats {
 /// Simple rules for finding what is probably not worth keeping.
 enum Target {
     static let shortVideo = 3.0
-    static let largeVideo: Int64 = 100_000_000
     /// Screenshots tend to be useful for days, not years.
     static let oldAge: TimeInterval = 365 * 86_400
 

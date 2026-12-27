@@ -15,6 +15,7 @@ enum Viewer {
         let state = ViewerState(ids: ids, index: index) { model.item($0) }
         state.labels = labels
         state.keepsPlace = !labels.isEmpty
+        state.media.needsBest = !labels.isEmpty
         state.origin = media
         if let media {
             state.media.carryOn(from: media)
@@ -122,7 +123,7 @@ struct ViewerView: View {
             // Zooming in is often what decides it.
             Button {
                 Haptics.tick()
-                model.setQueued(!isQueued, for: [item])
+                if isQueued { Task { await model.putBack([item]) } } else { model.setQueued(true, for: [item]) }
             } label: { round(isQueued ? "trash.fill" : "trash", isOn: isQueued) }
                 .accessibilityLabel(isQueued ? "Take out of the trash" : "Move to the trash")
                 .accessibilityIdentifier("viewerChute")

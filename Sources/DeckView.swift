@@ -261,12 +261,13 @@ struct DeckView: View {
         Section {
             Button { Task { await share([item]) } } label: { Label("Share", systemImage: "square.and.arrow.up") }
             Button { sheet = .info(item) } label: { Label("Info", systemImage: "info.circle") }
-            if item.info.kind == .video {
+            if model.pair(item.id) != nil {
+                Button { sheet = .shrink(item) } label: { Label("Original and Copy", systemImage: "rectangle.on.rectangle") }
+            } else if item.info.kind == .video {
                 Button { sheet = .shrink(item) } label: {
                     Label("Make Smaller", systemImage: "arrow.down.right.and.arrow.up.left")
                 }
-            }
-            if item.info.kind == .livePhoto {
+            } else if item.info.kind == .livePhoto {
                 Button { sheet = .shrink(item) } label: { Label("Keep Only the Photo", systemImage: "livephoto.slash") }
             }
             if item.info.isBurst {
@@ -285,9 +286,6 @@ struct DeckView: View {
                 }
             }
             Button { model.reverseDeck() } label: { Label("Reverse Order", systemImage: "arrow.up.arrow.down") }
-            Toggle(isOn: Binding(get: { model.skipsKept }, set: { model.setSkipsKept($0) })) {
-                Label("Skip Kept Items", systemImage: "forward")
-            }
         }
         Section {
             Button(role: .destructive) { startOver(deck) } label: { Label("Start Over", systemImage: "arrow.counterclockwise") }
@@ -295,10 +293,11 @@ struct DeckView: View {
     }
 
     private func putBack(_ item: Item) {
-        let action = model.setQueued(false, for: [item])
-        guard !action.changes.isEmpty else { return }
-        Haptics.tick()
-        toast = Toast("Taken out of the trash") { model.takeBack(action) }
+        Task {
+            guard let done = await model.putBack([item]) else { return }
+            Haptics.tick()
+            toast = Toast(done.text) { model.takeBack(done.action) }
+        }
     }
 
     /// Asks first, because it can forget the work of many evenings.

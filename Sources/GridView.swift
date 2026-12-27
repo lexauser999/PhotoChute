@@ -170,8 +170,10 @@ final class GridController: UICollectionViewController, UICollectionViewDataSour
     private func mark(_ cell: GridCell?, _ item: Item) {
         let isSmall = columns > 5
         var note: String?
-        if scope == .largest || scope == .largeVideos {
+        if scope == .largest {
             note = model.sizes[item.id].map(sizeText)
+        } else if scope == .category(.videos), let bytes = model.videos.bytes(of: item) {
+            note = columns > 3 ? sizeText(bytes) : "\(durationText(item.info.duration))  \(sizeText(bytes))"
         } else if item.info.kind == .video {
             note = durationText(item.info.duration)
         }
@@ -429,13 +431,16 @@ final class GridController: UICollectionViewController, UICollectionViewDataSour
                 UIAction(
                     title: isQueued ? "Take out of Trash" : "Move to Trash",
                     image: UIImage(systemName: isQueued ? "trash.slash" : "trash")
-                ) { _ in model.setQueued(!isQueued, for: [item]) },
+                ) { _ in
+                    if isQueued { Task { await model.putBack([item]) } } else { model.setQueued(true, for: [item]) }
+                },
             ]
-            if item.info.kind != .photo {
+            let isPair = model.pair(item.id) != nil
+            if item.info.kind != .photo || isPair {
                 let isVideo = item.info.kind == .video
                 actions.insert(UIAction(
-                    title: isVideo ? "Make Smaller" : "Keep Only the Photo",
-                    image: UIImage(systemName: isVideo ? "arrow.down.right.and.arrow.up.left" : "livephoto.slash")
+                    title: isPair ? "Original and Copy" : isVideo ? "Make Smaller" : "Keep Only the Photo",
+                    image: UIImage(systemName: isPair ? "rectangle.on.rectangle" : isVideo ? "arrow.down.right.and.arrow.up.left" : "livephoto.slash")
                 ) { _ in ShrinkView.open(item, model: model) }, at: 1)
             }
             if !model.isLimited {

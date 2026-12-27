@@ -4,7 +4,15 @@ import VideoToolbox
 /// Encodes a video again in HEVC. The sound is copied as it is, and the date, place and camera
 /// details move along. Frame rate, rotation and HDR colours stay the same.
 enum VideoShrinker {
-    enum Failure: Error { case noPicture, stereo, log, depth, notSmaller, incomplete }
+    enum Failure: Error {
+        case noPicture, stereo, log, depth, incomplete
+        /// Hardly anything would be saved.
+        case notSmaller
+        /// Even the gentlest way could be seen.
+        case visible
+        /// The finished copy matches the original less than the tried part did.
+        case worse
+    }
 
     static func facts(of asset: AVAsset, bytes: Int64) async throws -> VideoFacts {
         let pictures = try await asset.loadTracks(withMediaType: .video)
@@ -21,13 +29,74 @@ enum VideoShrinker {
             if extensions?[kCMFormatDescriptionExtension_LogTransferFunction as String] != nil { throw Failure.log }
         }
         let (size, rate) = try await picture.load(.naturalSize, .nominalFrameRate)
+        var losses: Set<VideoFacts.Loss> = []
+        if try await picture.load(.formatDescriptions).contains(where: isProRes) { losses.insert(.proRes) }
+        for type in [AVMediaType.text, .subtitle, .closedCaption] where try await !asset.loadTracks(withMediaType: type).isEmpty {
+            losses.insert(.texts)
+        }
+        if try await !asset.load(.availableChapterLocales).isEmpty { losses.insert(.texts) }
         var other = 0.0
         for track in try await asset.loadTracks(withMediaType: .audio) {
             other += Double(try await track.load(.estimatedDataRate))
         }
         return VideoFacts(
             width: Int(abs(size.width)), height: Int(abs(size.height)), framesPerSecond: Double(rate),
-            seconds: try await asset.load(.duration).seconds, bytes: bytes, otherRate: other)
+            seconds: try await asset.load(.duration).seconds, bytes: bytes, otherRate: other, losses: losses)
+    }
+
+    /// All kinds of it have a name that starts with "ap".
+    private static func isProRes(_ format: CMFormatDescription) -> Bool {
+        let type = CMFormatDescriptionGetMediaSubType(format)
+        return type >> 16 == 0x6170
+    }
+
+    /// Keeps bright colours, which need more than eight bits.
+    static func isDeep(_ format: CMFormatDescription?) -> Bool {
+        let extensions = format.flatMap { CMFormatDescriptionGetExtensions($0) as? [String: Any] } ?? [:]
+        let curve = extensions[kCMFormatDescriptionExtension_TransferFunction as String] as? String
+        return (extensions[kCMFormatDescriptionExtension_BitsPerComponent as String] as? Int ?? 8) > 8
+            || curve == AVVideoTransferFunction_ITU_R_2100_HLG || curve == AVVideoTransferFunction_SMPTE_ST_2084_PQ
+    }
+
+    static func format(isDeep: Bool) -> OSType {
+        isDeep ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+    }
+
+    enum Step { case working(Double), comparing }
+
+    /// Makes the whole copy and looks at it next to the original. If it turned out worse than the tried part, it is made
+    /// once more with a little more room. Returns what it was made with. Leaves no file behind if it throws.
+    @discardableResult
+    static func make(
+        _ asset: AVAsset, facts: VideoFacts, plan: ShrinkPlan, to url: URL, type: AVFileType, date: Date?,
+        report: @escaping @Sendable (Step) -> Void
+    ) async throws -> ShrinkPlan {
+        var plan = plan
+        var isSecond = false
+        while true {
+            try await shrink(asset, facts: facts, plan: plan, to: url, type: type, date: date) { report(.working($0)) }
+            do {
+                report(.comparing)
+                let score = try await VideoTrial.score(AVURLAsset(url: url), of: asset, facts: facts)
+                if score >= plan.least ?? 0 { return plan }
+                guard !isSecond, let better = plan.better(for: facts) else { throw Failure.worse }
+                plan = better
+                isSecond = true
+                try? FileManager.default.removeItem(at: url)
+            } catch {
+                try? FileManager.default.removeItem(at: url)
+                throw error
+            }
+        }
+    }
+
+    /// For a file that was copied and not made again: whether it is all there and can be played.
+    static func verify(_ movie: AVAsset, seconds: Double) async throws {
+        let length = try await movie.load(.duration).seconds
+        guard abs(length - seconds) < 0.5 else { throw Failure.incomplete }
+        let facts = VideoFacts(width: 480, height: 270, framesPerSecond: 30, seconds: length, bytes: 0)
+        // Comparing it with itself means reading pictures from all over it.
+        guard try await VideoTrial.score(movie, of: movie, facts: facts) > 0 else { throw Failure.incomplete }
     }
 
     /// Throws `CancellationError` if the task is cancelled. Never leaves a half-finished file behind.
@@ -56,7 +125,7 @@ enum VideoShrinker {
         }
     }
 
-    private enum Extras { case all, onlyLinks, none }
+    enum Extras { case all, onlyLinks, none }
 
     /// Nil if leaving something out makes no difference.
     private static func fewer(_ extras: Extras, for asset: AVAsset) async throws -> Extras? {
@@ -70,7 +139,7 @@ enum VideoShrinker {
     /// The finished version of a cinematic video is an ordinary one, and must not claim to be anything else.
     private static func isCinematic(_ name: String?) -> Bool { name?.contains("cinematic") == true }
 
-    private static func write(
+    static func write(
         _ asset: AVAsset, facts: VideoFacts, plan: ShrinkPlan, to url: URL, type: AVFileType, extras: Extras,
         progress: @escaping @Sendable (Double) -> Void
     ) async throws {
@@ -88,12 +157,10 @@ enum VideoShrinker {
         let extensions = formats.first.flatMap { CMFormatDescriptionGetExtensions($0) as? [String: Any] } ?? [:]
         func value(_ key: CFString) -> String? { extensions[key as String] as? String }
         let curve = value(kCMFormatDescriptionExtension_TransferFunction)
-        let isDeep = (extensions[kCMFormatDescriptionExtension_BitsPerComponent as String] as? Int ?? 8) > 8
-            || curve == AVVideoTransferFunction_ITU_R_2100_HLG || curve == AVVideoTransferFunction_SMPTE_ST_2084_PQ
+        let isDeep = isDeep(formats.first)
 
         let source = AVAssetReaderTrackOutput(track: picture, outputSettings: [
-            kCVPixelBufferPixelFormatTypeKey as String: isDeep
-                ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+            kCVPixelBufferPixelFormatTypeKey as String: format(isDeep: isDeep),
         ])
         source.alwaysCopiesSampleData = false
         var compression: [String: Any] = [
@@ -257,7 +324,7 @@ enum VideoShrinker {
     }
 
     /// Set once, from any thread.
-    private final class Flag: @unchecked Sendable {
+    final class Flag: @unchecked Sendable {
         private let lock = NSLock()
         private var value = false
         var isSet: Bool { lock.withLock { value } }
@@ -288,7 +355,7 @@ enum VideoShrinker {
         }
     }
 
-    /// The original may be deleted afterwards, so the result is read back first.
+    /// The original may be deleted afterwards, so the result is looked at first. How it looks is judged by `VideoTrial`.
     private static func check(_ url: URL, against original: AVAsset, facts: VideoFacts) async throws {
         let result = AVURLAsset(url: url)
         let seconds = try await result.load(.duration).seconds
@@ -304,7 +371,7 @@ enum VideoShrinker {
             guard length.0 - length.1 < 0.5 else { throw Failure.incomplete }
         }
         let bytes = try FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int64 ?? .max
-        guard Double(bytes) < 0.95 * Double(facts.bytes) else { throw Failure.notSmaller }
+        guard Double(bytes) <= (1 - ShrinkPlan.leastSaving) * Double(facts.bytes) else { throw Failure.notSmaller }
     }
 }
 

@@ -21,13 +21,7 @@ enum VideoLibrary {
         let options = PHAssetResourceRequestOptions()
         options.isNetworkAccessAllowed = true
         options.progressHandler = { _ in wait.goOn() }
-        let watch = Task {
-            // Counted instead of timed, since the app may have been asleep in between.
-            while !Task.isCancelled {
-                try await Task.sleep(nanoseconds: 5_000_000_000)
-                wait.tick()
-            }
-        }
+        let watch = Patience.watch(wait.quiet, for: 120) { wait.finish(NoAnswer()) }
         defer { watch.cancel() }
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, Error>) in
@@ -41,12 +35,16 @@ enum VideoLibrary {
         var errorDescription: String? { "iOS didn't hand over the file. Reopen PhotoChute and try again." }
     }
 
+    struct NotLoaded: LocalizedError {
+        var errorDescription: String? { "It couldn't be loaded from iCloud. Check your connection and try again." }
+    }
+
     /// Answers exactly once.
     private final class Wait: @unchecked Sendable {
         private let lock = NSLock()
         private var done: CheckedContinuation<Void, Error>?
         private var isOver = false
-        private var ticks = 0
+        let quiet = Patience.Quiet()
 
         /// Returns false if it was cancelled before it began.
         func begin(_ continuation: CheckedContinuation<Void, Error>) -> Bool {
@@ -58,12 +56,7 @@ enum VideoLibrary {
             return !isLate
         }
 
-        func goOn() { lock.withLock { ticks = 0 } }
-
-        func tick() {
-            let isSilent = lock.withLock { ticks += 1; return ticks > 24 }
-            if isSilent { finish(NoAnswer()) }
-        }
+        func goOn() { quiet.end() }
 
         func finish(_ error: Error?) {
             let waiting: CheckedContinuation<Void, Error>? = lock.withLock {
@@ -76,18 +69,58 @@ enum VideoLibrary {
     }
 
     /// Edits are included. The file is only read, never changed. Nil if it is only in iCloud and may not be loaded.
+    /// iOS sometimes never answers, so it is asked once more. Throws if that didn't help.
     static func movie(
-        of asset: PHAsset, allowDownload: Bool, isOriginal: Bool = false,
+        of asset: PHAsset, allowDownload: Bool, isOriginal: Bool = false, tries: Int = 2, quiet: Double? = nil,
         progress: @escaping @Sendable (Double) -> Void = { _ in }
-    ) async -> AVURLAsset? {
+    ) async throws -> AVURLAsset? {
         let options = PHVideoRequestOptions()
         options.version = isOriginal ? .original : .current
         options.deliveryMode = .highQualityFormat
         options.isNetworkAccessAllowed = allowDownload
-        options.progressHandler = { value, _, _, _ in progress(value) }
-        return await Answer.wait { answer in
-            PHImageManager.default().requestAVAsset(forVideo: asset, options: options) { movie, _, _ in answer.finish(movie) }
-        } as? AVURLAsset
+        for round in 1...tries {
+            do {
+                // The first news about a download can take a while.
+                return try await Answer.wait(quiet: quiet ?? (allowDownload ? 45 : 15)) { answer in
+                    options.progressHandler = { value, _, _, _ in
+                        answer.quiet.end()
+                        progress(value)
+                    }
+                    return PHImageManager.default().requestAVAsset(forVideo: asset, options: options) { movie, _, _ in answer.finish(movie) }
+                } as? AVURLAsset
+            } catch is NoAnswer where round < tries {}
+        }
+        throw NoAnswer()
+    }
+
+    /// A video as it looks now, and what is known about it.
+    struct Source {
+        let movie: AVURLAsset
+        let facts: VideoFacts
+        /// Made only for this, so it has to go afterwards.
+        var isTemporary = false
+
+        func clear() { if isTemporary { try? FileManager.default.removeItem(at: movie.url.deletingLastPathComponent()) } }
+    }
+
+    /// `movie` is what iOS handed over. For a cinematic video that may be the one without the blur, so the finished
+    /// one is fetched instead.
+    static func source(_ movie: AVURLAsset?, of asset: PHAsset) async throws -> Source {
+        do {
+            guard let movie else {
+                throw asset.mediaSubtypes.contains(.videoCinematic) ? VideoShrinker.Failure.depth : NotLoaded()
+            }
+            return Source(movie: movie, facts: try await VideoShrinker.facts(of: movie, bytes: bytes(of: movie.url)))
+        } catch VideoShrinker.Failure.depth {
+            guard let finished = try await finishedMovie(of: asset) else { throw VideoShrinker.Failure.depth }
+            do {
+                let facts = try await VideoShrinker.facts(of: finished, bytes: bytes(of: finished.url))
+                return Source(movie: finished, facts: facts, isTemporary: true)
+            } catch {
+                try? FileManager.default.removeItem(at: finished.url.deletingLastPathComponent())
+                throw error
+            }
+        }
     }
 
     /// The finished version of a cinematic video, with its blur, as a file of its own. For when iOS only hands over
@@ -109,44 +142,45 @@ enum VideoLibrary {
     /// As it was recorded, so slow motion tells its real number. From iCloud, only as much as needed is read.
     /// Stops waiting after a while, because iOS can stay silent.
     static func frameRate(of asset: PHAsset, allowDownload: Bool) async -> Double? {
-        var found: AVAsset? = await movie(of: asset, allowDownload: false, isOriginal: true)
+        var found: AVAsset? = try? await movie(of: asset, allowDownload: false, isOriginal: true, tries: allowDownload ? 2 : 1)
         if found == nil, allowDownload, !Task.isCancelled {
             let options = PHVideoRequestOptions()
             options.version = .original
             options.deliveryMode = .automatic
             options.isNetworkAccessAllowed = true
-            found = await Answer.wait(within: 20) { answer in
+            found = try? await Answer.wait(quiet: 20) { answer in
                 PHImageManager.default().requestPlayerItem(forVideo: asset, options: options) { item, _ in answer.finish(item?.asset) }
             }
         }
-        guard let picture = try? await found?.loadTracks(withMediaType: .video).first,
+        return await rate(of: found)
+    }
+
+    private static func rate(of movie: AVAsset?) async -> Double? {
+        guard let picture = try? await movie?.loadTracks(withMediaType: .video).first,
               let rate = try? await picture.load(.nominalFrameRate) else { return nil }
         return Double(rate)
     }
 
-    /// Answers exactly once, also if iOS stays silent after a request was cancelled.
+    /// Answers exactly once, also if iOS stays silent, or after a request was cancelled.
     private final class Answer: @unchecked Sendable {
         private struct Found: @unchecked Sendable { let movie: AVAsset? }
 
         private let lock = NSLock()
-        private var done: CheckedContinuation<Found, Never>?
+        let quiet = Patience.Quiet()
+        private var done: CheckedContinuation<Found, Error>?
         private var isOver = false
         private var id: PHImageRequestID?
 
-        static func wait(within seconds: Double? = nil, for ask: (Answer) -> PHImageRequestID) async -> AVAsset? {
+        static func wait(quiet seconds: Double, for ask: (Answer) -> PHImageRequestID) async throws -> AVAsset? {
             let answer = Answer()
-            let timer = seconds.map { seconds in
-                Task {
-                    try await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-                    answer.cancel()
+            let watch = Patience.watch(answer.quiet, for: seconds) { answer.cancel(NoAnswer()) }
+            defer { watch.cancel() }
+            return try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { (done: CheckedContinuation<Found, Error>) in
+                    guard answer.begin(done), !Patience.isSilent(.videos) else { return }
+                    answer.request = ask(answer)
                 }
-            }
-            defer { timer?.cancel() }
-            return await withTaskCancellationHandler {
-                await withCheckedContinuation { (done: CheckedContinuation<Found, Never>) in
-                    if answer.begin(done) { answer.request = ask(answer) }
-                }
-            } onCancel: { answer.cancel() }.movie
+            } onCancel: { answer.cancel(CancellationError()) }.movie
         }
 
         private var request: PHImageRequestID? {
@@ -158,27 +192,29 @@ enum VideoLibrary {
         }
 
         /// Returns false if it was cancelled before it began.
-        private func begin(_ continuation: CheckedContinuation<Found, Never>) -> Bool {
+        private func begin(_ continuation: CheckedContinuation<Found, Error>) -> Bool {
             let isLate: Bool = lock.withLock {
                 if !isOver { done = continuation }
                 return isOver
             }
-            if isLate { continuation.resume(returning: Found(movie: nil)) }
+            if isLate { continuation.resume(throwing: CancellationError()) }
             return !isLate
         }
 
-        func finish(_ movie: AVAsset?) {
-            let waiting: CheckedContinuation<Found, Never>? = lock.withLock {
+        func finish(_ movie: AVAsset?) { end(.success(Found(movie: movie))) }
+
+        private func end(_ result: Result<Found, Error>) {
+            let waiting: CheckedContinuation<Found, Error>? = lock.withLock {
                 isOver = true
                 defer { done = nil }
                 return done
             }
-            waiting?.resume(returning: Found(movie: movie))
+            waiting?.resume(with: result)
         }
 
-        func cancel() {
+        func cancel(_ error: Error) {
             if let request { PHImageManager.default().cancelImageRequest(request) }
-            finish(nil)
+            end(.failure(error))
         }
     }
 
@@ -219,7 +255,20 @@ enum VideoLibrary {
 
     /// With some room to spare, because a full iPhone stops working properly.
     static func hasSpace(for bytes: Int64) async -> Bool {
-        await freeSpace().map { $0 > 2 * bytes + 300_000_000 } ?? true
+        #if DEBUG
+        if Patience.isFull { return false }
+        #endif
+        return await freeSpace().map { $0 > 2 * bytes + 300_000_000 } ?? true
+    }
+
+    /// Whether iOS stopped because there was no room left. Several parts of it say so in their own way.
+    static func isFull(_ error: Error) -> Bool {
+        let error = error as NSError
+        switch (error.domain, error.code) {
+        case (NSCocoaErrorDomain, NSFileWriteOutOfSpaceError), (NSPOSIXErrorDomain, Int(ENOSPC)),
+             (AVFoundationErrorDomain, AVError.diskFull.rawValue), (PHPhotosErrorDomain, PHPhotosError.notEnoughSpace.rawValue): return true
+        default: return (error.userInfo[NSUnderlyingErrorKey] as? Error).map(isFull) ?? false
+        }
     }
 
     /// Judged by what the library knows, without opening the file.
@@ -310,10 +359,16 @@ enum VideoLibrary {
         }
     }
 
-    static func temporaryFile(_ name: String) throws -> URL {
+    /// Whoever asks has to delete it. What a crash leaves behind goes the next time the app starts.
+    static func temporaryFolder() throws -> URL {
         let folder = ShareExport.folder.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        return folder.appendingPathComponent("video").appendingPathExtension((name as NSString).pathExtension)
+        return folder
+    }
+
+    /// In a folder of its own.
+    static func temporaryFile(_ name: String) throws -> URL {
+        try temporaryFolder().appendingPathComponent("video").appendingPathExtension((name as NSString).pathExtension)
     }
 
     /// iOS can't replace an item in place, so this adds a new one with the same details, in the same albums.
@@ -397,19 +452,30 @@ enum VideoLibrary {
             }
     }
 
-    /// Frame rates of videos that are on the phone, as many as can be read in a few seconds.
-    static func frameRates(of assets: [PHAsset], within seconds: Double) async -> [String: Double] {
+    /// What a quick look at the file tells, if there is one on the phone.
+    enum Glance: Sendable { case rate(Double), inCloud }
+
+    /// Without loading anything, for as many videos as can be looked at in a few seconds.
+    static func glances(at assets: [PHAsset], within seconds: Double) async -> [String: Glance] {
         let end = Date().addingTimeInterval(seconds)
-        var found: [String: Double] = [:]
+        var found: [String: Glance] = [:]
         for start in stride(from: 0, to: assets.count, by: 6) where Date() < end && !Task.isCancelled {
-            await withTaskGroup(of: (String, Double?).self) { group in
+            await withTaskGroup(of: (String, Glance?).self) { group in
                 for asset in assets[start..<min(start + 6, assets.count)] {
-                    group.addTask { (asset.localIdentifier, await frameRate(of: asset, allowDownload: false)) }
+                    group.addTask { (asset.localIdentifier, await glance(at: asset)) }
                 }
-                for await (id, rate) in group { found[id] = rate }
+                for await (id, glance) in group { found[id] = glance }
             }
         }
         return found
+    }
+
+    /// Nil if iOS doesn't answer, so that it can be asked again another time.
+    private static func glance(at asset: PHAsset) async -> Glance? {
+        do {
+            guard let movie = try await movie(of: asset, allowDownload: false, isOriginal: true, tries: 1, quiet: 4) else { return .inCloud }
+            return await rate(of: movie).map(Glance.rate)
+        } catch { return nil }
     }
 
     /// Written inside the change block and only read once that is over.

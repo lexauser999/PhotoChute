@@ -36,9 +36,8 @@ enum ShareExport {
         for resource in resources(of: asset, in: all) {
             let url = place.appendingPathComponent(name)
                 .appendingPathExtension((resource.originalFilename as NSString).pathExtension)
-            let options = PHAssetResourceRequestOptions()
-            options.isNetworkAccessAllowed = true
-            try await PHAssetResourceManager.default().writeData(for: resource, toFile: url, options: options)
+            // Stops waiting when someone cancels, or when iOS stays silent.
+            try await VideoLibrary.load(resource, to: url)
             files.append(url)
         }
         return files
@@ -89,6 +88,6 @@ func share(_ items: [Item]) async {
         sheet.popoverPresentationController?.sourceView = front?.view
         front?.present(sheet, animated: true)
     case .failure(let error):
-        if !work.isCancelled { Presenter.alert("This couldn't be shared. \(error.localizedDescription)") }
+        if !work.isCancelled { Presenter.alert("This couldn't be shared. \(plainText(error))") }
     }
 }

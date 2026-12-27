@@ -122,6 +122,50 @@ final class ReviewStateTests: XCTestCase {
         XCTAssertEqual(store.load().state.made, ["b": .init(before: 9, after: 4)])
     }
 
+    /// Made smaller, and then from that copy once more: what counts is how large it was in the beginning.
+    func testTheFirstSizeIsRemembered() {
+        var state = ReviewState()
+        state.addSmaller("movie", before: 1000, after: 400, copy: "small")
+        state.addSmaller("small", before: 400, after: 200, copy: "tiny")
+        XCTAssertEqual(state.made["tiny"], .init(before: 1000, after: 200))
+        XCTAssertEqual(state.original(of: "tiny"), "small")
+    }
+
+    func testWhichOfTheTwoCounts() {
+        var state = ReviewState()
+        state.setQueued(true, "movie")
+        state.addSmaller("movie", before: 1000, after: 300, copy: "small")
+        XCTAssertEqual(state.copy(of: "movie"), "small")
+        XCTAssertEqual(state.original(of: "small"), "movie")
+        XCTAssertEqual(state.waiting.count, 1)
+        // Someone decides for the original after all.
+        state.setQueued(false, "movie")
+        state.setQueued(true, "small")
+        XCTAssertFalse(state.hasSmallerCopy("movie"), "It can be made smaller again")
+        XCTAssertNil(state.copy(of: "movie"))
+        state.setQueued(true, "movie")
+        XCTAssertEqual(state.waiting.count, 0, "Nothing is saved by a copy that goes as well")
+        state.setQueued(false, "small")
+        XCTAssertEqual(state.copy(of: "movie"), "small")
+        state.forget(["small"])
+        XCTAssertNil(state.copy(of: "movie"))
+        XCTAssertNil(state.original(of: "small"))
+    }
+
+    /// A better copy takes the place of an older one.
+    func testABetterCopyReplacesTheOldOne() {
+        var state = ReviewState()
+        state.setQueued(true, "movie")
+        state.addSmaller("movie", before: 1000, after: 100, copy: "coarse")
+        state.addSmaller("movie", before: 1000, after: 300, copy: "better")
+        state.setQueued(true, "coarse")
+        XCTAssertEqual(state.copy(of: "movie"), "better")
+        XCTAssertNil(state.original(of: "coarse"))
+        XCTAssertEqual(state.waiting.bytes, 700)
+        state.forget(["coarse"])
+        XCTAssertEqual(state.copy(of: "movie"), "better", "Only the old one is gone")
+    }
+
     /// Undoing a compression by putting the original back and deleting the copy, in any order.
     func testAnOriginalWithoutItsCopyIsTheLastVersion() {
         var state = ReviewState()
@@ -429,15 +473,14 @@ final class DeckTests: XCTestCase {
     /// nothing in the trash is behind the current item, and undoing everything restores the start.
     func testAnyMixtureCanBeUndone() {
         var random = SeededGenerator(seed: 7)
-        for round in 0..<300 {
+        for _ in 0..<300 {
             let ids = (0..<12).map { "i\($0)" }
             var state = ReviewState()
             state.setQueued(true, "i3")
             state.setReviewed(true, ["i5", "i6"])
             state.setPicked(["x"], in: "i7")
             let start = state
-            let skipsKept = round % 2 == 0
-            func skip(_ id: String) -> Bool { state.isQueued(id) || (skipsKept && state.isDone(id)) }
+            func skip(_ id: String) -> Bool { state.isQueued(id) }
             func change(_ id: String, _ isQueued: Bool) -> Deck.Change {
                 let change = Deck.Change(
                     id: id, wasQueued: state.isQueued(id), wasReviewed: state.reviewed.contains(id), isQueued: isQueued)
@@ -637,7 +680,6 @@ final class LibraryTests: XCTestCase {
         XCTAssertNil(stats.targets[.shortVideos])
         XCTAssertEqual(stats.busiestDay?.day, 3)
         XCTAssertEqual(stats.busiestDay?.count, 2)
-        XCTAssertEqual(stats.longestVideo?.id, "a")
     }
 
     func testStatsOfAnEmptyLibrary() {
@@ -656,9 +698,8 @@ final class LibraryTests: XCTestCase {
         }
         let stats = LibraryStats(
             [video("short", 1), video("big", 90), video("screen", 30, isScreen: true)],
-            sizes: ["short": 5, "big": Target.largeVideo, "screen": 7])
+            sizes: ["short": 5, "big": 100, "screen": 7])
         XCTAssertEqual(stats.targets[.shortVideos], .init(count: 1, bytes: 5))
-        XCTAssertEqual(stats.targets[.largeVideos], .init(count: 1, bytes: Target.largeVideo))
         XCTAssertEqual(stats.targets[.category(.screenRecordings)], .init(count: 1, bytes: 7))
     }
 
@@ -774,77 +815,261 @@ final class SimilarTests: XCTestCase {
 }
 
 final class ShrinkPlanTests: XCTestCase {
-    private func levels(_ width: Int, _ height: Int, _ rate: Double, megabitsPerSecond: Double) -> [ShrinkPlan.Level] {
-        ShrinkPlan.all(for: VideoFacts(
-            width: width, height: height, framesPerSecond: rate, seconds: 60,
-            bytes: Int64(megabitsPerSecond * 1_000_000 * 60 / 8), otherRate: 100_000)).map(\.level)
+    private func facts(_ width: Int, _ height: Int, _ rate: Double, megabits: Double, seconds: Double = 60) -> VideoFacts {
+        VideoFacts(
+            width: width, height: height, framesPerSecond: rate, seconds: seconds,
+            bytes: Int64(megabits * 1_000_000 * seconds / 8), otherRate: 100_000)
     }
 
-    func testWhatIsOffered() {
+    private func usual(_ facts: VideoFacts) -> [Goal] { ShrinkPlan.usual(for: facts).map(\.goal) }
+
+    func testWhatIsUsuallyPossible() {
         // Typical iPhone recordings.
-        XCTAssertEqual(levels(3840, 2160, 60, megabitsPerSecond: 53), [.light, .balanced, .strong])
-        XCTAssertEqual(levels(1920, 1080, 30, megabitsPerSecond: 8), [.light, .balanced, .strong])
-        // Already 720p, so the two smaller ones would be the same.
-        XCTAssertEqual(levels(1280, 720, 30, megabitsPerSecond: 7), [.light, .balanced])
+        XCTAssertEqual(usual(facts(3840, 2160, 60, megabits: 53)), [.best, .smaller, .hd])
+        XCTAssertEqual(usual(facts(3840, 2160, 30, megabits: 25)), [.best, .smaller, .hd])
+        XCTAssertEqual(usual(facts(1920, 1080, 30, megabits: 8)), [.best, .smaller])
         // From a messenger: nothing sensible left to save.
-        XCTAssertEqual(levels(848, 480, 30, megabitsPerSecond: 1), [])
+        XCTAssertEqual(usual(facts(848, 480, 30, megabits: 1)), [])
+        for seconds in [Double.nan, .infinity, 0, -1] {
+            XCTAssertNil(ShrinkPlan(.best, base: 3, facts: VideoFacts(width: 1920, height: 1080, framesPerSecond: 30, seconds: seconds, bytes: 9)))
+        }
     }
 
-    /// A video from iCloud can turn out different than expected once it is there.
-    func testNeverStrongerThanAsked() {
-        let facts = VideoFacts(
-            width: 1920, height: 1080, framesPerSecond: 60, seconds: 60, bytes: Int64(11_200_000 * 60 / 8), otherRate: 200_000)
-        XCTAssertFalse(ShrinkPlan.all(for: facts).contains { $0.level == .light }, "High quality isn't worth it here")
-        XCTAssertNil(ShrinkPlan.plan(.light, for: facts))
-        XCTAssertEqual(ShrinkPlan.plan(.strong, for: facts)?.level, .strong)
-        // Already 720p, so the strongest one falls back to the middle one.
-        let small = VideoFacts(width: 1280, height: 720, framesPerSecond: 30, seconds: 60, bytes: 52_500_000)
-        XCTAssertEqual(ShrinkPlan.plan(.strong, for: small)?.level, .balanced)
-        for seconds in [Double.nan, .infinity, 0] {
-            XCTAssertTrue(ShrinkPlan.all(for: VideoFacts(width: 1920, height: 1080, framesPerSecond: 30, seconds: seconds, bytes: 9)).isEmpty)
+    /// The resolution only changes when someone chose that, and it never goes below 1080p.
+    func testTheResolutionStays() throws {
+        for (width, height) in [(3840, 2160), (2160, 3840), (1920, 1440), (2560, 1440), (1920, 1080), (1280, 720), (641, 361)] {
+            let facts = facts(width, height, 30, megabits: 90)
+            for base in ShrinkPlan.rungs {
+                for goal in [Goal.best, .smaller] {
+                    let plan = try XCTUnwrap(ShrinkPlan(goal, base: base, facts: facts))
+                    XCTAssertEqual(Double(plan.width), Double(width), accuracy: 1)
+                    XCTAssertEqual(Double(plan.height), Double(height), accuracy: 1)
+                    XCTAssertTrue(plan.width % 2 == 0 && plan.height % 2 == 0)
+                }
+            }
+            if let plan = ShrinkPlan(.hd, base: 3, facts: facts) {
+                XCTAssertEqual(min(plan.width, plan.height), 1080)
+            } else {
+                XCTAssertLessThan(min(width, height), 1300)
+            }
         }
     }
 
     func testSizes() throws {
-        let facts = VideoFacts(width: 3840, height: 2160, framesPerSecond: 30, seconds: 10, bytes: 100_000_000)
-        let plans = ShrinkPlan.all(for: facts)
-        XCTAssertEqual(plans.map(\.width), [3840, 1920, 1280])
-        XCTAssertEqual(plans.map(\.height), [2160, 1080, 720])
-        XCTAssertEqual(plans[1].bitrate, 3_200_000)
-        XCTAssertEqual(plans[1].bytes, 4_000_000)
+        let facts = VideoFacts(width: 1920, height: 1080, framesPerSecond: 30, seconds: 10, bytes: 100_000_000)
+        let plan = try XCTUnwrap(ShrinkPlan(.smaller, base: 3, facts: facts))
+        XCTAssertEqual(plan.bitrate, 3_000_000)
+        XCTAssertEqual(plan.bytes, 3_750_000)
+        // What the pieces really took counts more.
+        let tried = try XCTUnwrap(ShrinkPlan(.smaller, base: 3, facts: facts, rate: 2_000_000, score: 0.8))
+        XCTAssertEqual(tried.bytes, 2_500_000)
+        XCTAssertEqual(tried.pictureRate(facts), 2_000_000, accuracy: 1)
+    }
+
+    /// Every step has more room than the one before it, and the last one saves nothing to speak of on an iPhone video.
+    func testABetterStep() throws {
+        let facts = facts(1920, 1080, 30, megabits: 8)
+        var plan = try XCTUnwrap(ShrinkPlan(.smaller, base: ShrinkPlan.rungs[0], facts: facts, rate: 1_500_000, score: 0.8))
+        var steps = 0
+        while let next = plan.better(for: facts) {
+            XCTAssertGreaterThan(next.bitrate, plan.bitrate)
+            XCTAssertGreaterThan(next.bytes, plan.bytes)
+            XCTAssertTrue(next.isWorthIt(for: facts))
+            XCTAssertEqual(next.score, plan.score, "What was promised stays the same")
+            plan = next
+            steps += 1
+        }
+        XCTAssertGreaterThan(steps, 1)
+        XCTAssertLessThan(Double(plan.bytes), 0.8 * Double(facts.bytes) + 1)
+    }
+
+    /// The search has to find the first good step, however few there are, and look at hardly any.
+    func testTheSmallestGoodStep() async throws {
+        for count in 0...8 {
+            let steps = (0..<count).map(Double.init)
+            for first in 0...count {
+                var tries = 0
+                let found = await ShrinkCheck.least(of: steps) { step in
+                    tries += 1
+                    return step >= Double(first)
+                }
+                XCTAssertEqual(found, first < count ? Double(first) : nil)
+                XCTAssertLessThanOrEqual(tries, 4)
+            }
+        }
+    }
+
+    /// What versions before 1.9 left behind when they were closed in the middle of the work.
+    func testReadingOldWork() throws {
+        func read(_ text: String) throws -> ShrinkWork { try JSONDecoder().decode(ShrinkWork.self, from: Data(text.utf8)) }
+        XCTAssertEqual(try read(#"{"video":{"_0":"light"}}"#), .video(.best, nil))
+        XCTAssertEqual(try read(#"{"video":{"_0":"balanced"}}"#), .video(.smaller, nil))
+        XCTAssertEqual(try read(#"{"video":{"_0":"strong"}}"#), .video(.hd, nil))
+        XCTAssertEqual(try read(#"{"still":{}}"#), .still)
+        XCTAssertThrowsError(try read(#"{"video":{"_0":"what"}}"#))
+        let choice = ShrinkCheck.Choice(goal: .best, base: 4, score: 0.9, rate: 1)
+        for work in [ShrinkWork.video(.best, nil), .video(.best, choice), .visible, .still] {
+            XCTAssertEqual(try JSONDecoder().decode(ShrinkWork.self, from: JSONEncoder().encode(work)), work)
+        }
     }
 }
 
 final class ShrinkStateTests: XCTestCase {
+    private let large = VideoFacts(width: 1920, height: 1080, framesPerSecond: 30, seconds: 60, bytes: 100_000_000)
+
     func testWhatIsSaidAboutAVideo() {
-        let large = VideoFacts(width: 1920, height: 1080, framesPerSecond: 30, seconds: 60, bytes: 100_000_000)
+        let some = VideoFacts(width: 1920, height: 1080, framesPerSecond: 30, seconds: 60, bytes: 35_000_000)
         let small = VideoFacts(width: 1280, height: 720, framesPerSecond: 30, seconds: 60, bytes: 12_000_000)
-        XCTAssertEqual(ShrinkState(facts: large).kind, .open)
-        XCTAssertGreaterThan(ShrinkState(facts: large).canSave ?? 0, 80_000_000)
-        XCTAssertEqual(ShrinkState(facts: small).kind, .nothing)
-        XCTAssertEqual(ShrinkState(facts: large, isPossible: false).kind, .nothing)
-        // Made smaller once, but not as far as it goes.
+        XCTAssertEqual(ShrinkState(facts: large).kind, .lots)
+        XCTAssertGreaterThan(ShrinkState(facts: large).canSave ?? 0, 70_000_000)
+        XCTAssertEqual(ShrinkState(facts: some).kind, .some)
+        XCTAssertEqual(ShrinkState(facts: small).kind, .compact)
+        XCTAssertEqual(ShrinkState(facts: nil).kind, .compact)
+        XCTAssertEqual(ShrinkState(facts: large, isPossible: false).kind, .impossible)
+        // Whoever made it smaller once isn't asked to do it again.
         let again = ShrinkState(facts: large, madeFrom: 300_000_000)
         XCTAssertEqual(again.kind, .made)
-        XCTAssertNotNil(again.canSave)
-        XCTAssertNil(ShrinkState(facts: small, madeFrom: 300_000_000).canSave)
-        XCTAssertNil(ShrinkState(facts: large, hasCopy: true).canSave, "It was done already")
+        XCTAssertNil(again.canSave)
+        XCTAssertNil(ShrinkState(facts: large, hasCopy: true).canSave)
         // The version before an edit goes as well.
         var edited = large
         edited.total = 250_000_000
         XCTAssertEqual(ShrinkState(facts: edited).canSave, ShrinkState(facts: large).canSave! + 150_000_000)
     }
 
+    /// Looking at a video closely counts more than its numbers.
+    func testWhatWasTriedCounts() {
+        let nothing = ShrinkState(facts: large, check: ShrinkCheck(choices: []))
+        XCTAssertEqual(nothing.kind, .compact, "Even the gentlest way could be seen")
+        XCTAssertTrue(nothing.isChecked)
+        let check = ShrinkCheck(choices: [.init(goal: .best, base: 7.5, score: 0.9, rate: 9_000_000)])
+        let one = ShrinkState(facts: large, check: check)
+        XCTAssertEqual(one.kind, .some)
+        XCTAssertEqual(one.canSave, 100_000_000 - 67_500_000)
+        // Two that come out nearly the same are only one choice.
+        let both = ShrinkCheck(choices: [
+            .init(goal: .smaller, base: 5.5, score: 0.8, rate: 5_000_000), .init(goal: .best, base: 5.5, score: 0.9, rate: 5_100_000)])
+        XCTAssertEqual(both.plans(for: large).map(\.goal), [.best])
+    }
+
     /// What was made smaller must not be offered the same thing again.
     func testNothingIsOfferedTwice() {
         for (width, height, rate) in [(3840, 2160, 60.0), (3840, 2160, 30), (1920, 1080, 60), (1920, 1080, 30), (1080, 1920, 24)] {
             let facts = VideoFacts(width: width, height: height, framesPerSecond: rate, seconds: 30, bytes: 400_000_000)
-            for plan in ShrinkPlan.all(for: facts) {
+            for plan in ShrinkPlan.usual(for: facts) {
                 let result = VideoFacts(width: plan.width, height: plan.height, framesPerSecond: rate, seconds: 30, bytes: plan.bytes)
-                XCTAssertFalse(ShrinkPlan.all(for: result).contains { $0.level == plan.level }, "\(plan)")
-                if plan.level == .strong { XCTAssertEqual(ShrinkState(facts: result).kind, .nothing) }
+                XCTAssertFalse(ShrinkPlan.usual(for: result).contains { $0.goal == plan.goal }, "\(plan)")
             }
         }
+    }
+}
+
+final class MatchTests: XCTestCase {
+    private let size = Match.Size(width: 480, height: 270)
+
+    /// Shapes of every size, like in a real picture, always the same.
+    private func picture(seed: Double = 0, change: (Float, Int) -> Float = { value, _ in value }) -> Match.Picture {
+        let values = (0..<size.width * size.height).map { index -> Float in
+            let (x, y) = (Double(index % size.width), Double(index / size.width))
+            let value = 128 + 40 * sin(x / 31 + seed) * cos(y / 23) + 25 * sin(x / 5.3 + y / 7.1 + seed) + 12 * sin(x * 1.3 + seed) * sin(y * 1.1)
+            return change(Float(value), index)
+        }
+        return Match.Picture(size: size, values: values)
+    }
+
+    private func blurred(_ picture: Match.Picture, times: Int) -> Match.Picture {
+        var values = picture.values
+        for _ in 0..<times {
+            let old = values
+            for index in 1..<old.count - 1 { values[index] = (old[index - 1] + 2 * old[index] + old[index + 1]) / 4 }
+        }
+        return Match.Picture(size: picture.size, values: values)
+    }
+
+    func testTheOrderIsRight() {
+        let original = picture()
+        XCTAssertEqual(Match.score(original, original), 1, accuracy: 0.001)
+        let scores = (0..<6).map { Match.score(original, blurred(original, times: $0)) }
+        XCTAssertEqual(scores, scores.sorted(by: >), "Softer is worse")
+        XCTAssertLessThan(scores[5], Match.slightlySofter)
+        var random = SeededGenerator(seed: 1)
+        let noise = (0..<size.width * size.height).map { _ in Float.random(in: -9...9, using: &random) }
+        XCTAssertLessThan(Match.score(original, picture { $0 + noise[$1] }), 0.95)
+        XCTAssertLessThan(Match.score(original, picture(seed: 2)), 0.5, "Another picture")
+        XCTAssertEqual(Match.score(original, Match.Picture(size: .init(width: 240, height: 135), values: [])), 0)
+    }
+
+    /// Where there is nothing to see, a copy can't be worse. But a black one instead of a sky is broken.
+    func testPlainPictures() {
+        func plain(_ value: Float) -> Match.Picture {
+            Match.Picture(size: size, values: Array(repeating: value, count: size.width * size.height))
+        }
+        XCTAssertEqual(Match.score(plain(180), plain(181)), 1, accuracy: 0.01)
+        XCTAssertLessThan(Match.score(plain(180), plain(16)), 0.5)
+        XCTAssertLessThan(Match.score(picture(), plain(128)), 0.1)
+    }
+
+    /// The weak moments count, not the average.
+    func testManyPictures() {
+        let original = picture()
+        let good = (original, original)
+        let bad = (original, blurred(original, times: 5))
+        XCTAssertEqual(Match.score([good]), 1, accuracy: 0.001)
+        XCTAssertEqual(Match.score([]), 0)
+        XCTAssertLessThan(Match.score(Array(repeating: good, count: 8) + [bad, bad]), Match.slightlySofter)
+        XCTAssertGreaterThan(Match.score(Array(repeating: good, count: 39) + [bad]), 0.99, "One picture out of many isn't noticed")
+    }
+
+    /// Every size ends up on the same grid, with every point counted exactly once.
+    func testReducing() {
+        for (width, height) in [(3840, 2160), (2160, 3840), (1920, 1080), (1440, 1920), (1280, 720), (854, 480), (640, 358)] {
+            let grid = Match.grid(width: width, height: height)
+            XCTAssertGreaterThan(min(grid.width, grid.height), 170)
+            XCTAssertLessThan(min(grid.width, grid.height), 410)
+            // Brighter from left to right, in both ways a decoder can write it.
+            let row = width + 13
+            let bytes = (0..<row * height).map { UInt8($0 % row * 200 / row) }
+            let words = bytes.map { UInt16($0) << 8 }
+            let one = bytes.withUnsafeBytes {
+                Match.Picture($0.baseAddress!, width: width, height: height, rowBytes: row, isDeep: false, grid: grid)
+            }
+            let two = words.withUnsafeBytes {
+                Match.Picture($0.baseAddress!, width: width, height: height, rowBytes: row * 2, isDeep: true, grid: grid)
+            }
+            XCTAssertEqual(one.values.count, grid.width * grid.height)
+            for (a, b) in zip(one.values, two.values) { XCTAssertEqual(a, b, accuracy: 0.01) }
+            let mean = Double(one.values.reduce(0, +)) / Double(one.values.count)
+            let real = (0..<width).reduce(0.0) { $0 + Double($1 * 200 / row) } / Double(width)
+            XCTAssertEqual(mean, real, accuracy: 0.05, "\(width) x \(height)")
+        }
+    }
+
+    /// A 1080p copy lies exactly on its 4K original, also if the numbers don't divide evenly.
+    func testAnotherResolution() {
+        func wave(_ width: Int, _ height: Int, on grid: Match.Size) -> Match.Picture {
+            let bytes = (0..<width * height).map { index -> UInt8 in
+                let (x, y) = ((Double(index % width) + 0.5) / Double(width), (Double(index / width) + 0.5) / Double(height))
+                return UInt8(128 + 60 * sin(x * 90) + 40 * cos(y * 60))
+            }
+            return bytes.withUnsafeBytes {
+                Match.Picture($0.baseAddress!, width: width, height: height, rowBytes: width, isDeep: false, grid: grid)
+            }
+        }
+        for (width, height) in [(3840, 2160), (2560, 1440)] {
+            let grid = Match.grid(width: width, height: height)
+            XCTAssertGreaterThan(Match.score(wave(width, height, on: grid), wave(1920, 1080, on: grid)), 0.97)
+        }
+    }
+
+    func testPromises() {
+        XCTAssertEqual(Look(score: 0.95), .same)
+        XCTAssertEqual(Look(score: 0.82), .slightlySofter)
+        XCTAssertEqual(Look(score: 0.5), .softer)
+        XCTAssertGreaterThan(Match.wanted(.best), Match.wanted(.smaller))
+        for goal in Goal.allCases {
+            for score in [0.6, 0.8, 0.9, 1] { XCTAssertLessThan(Match.least(goal, tried: score), score) }
+        }
+        XCTAssertGreaterThan(Match.least(.best, tried: 0.99), Match.slightlySofter, "It must not become visibly softer")
     }
 }
 

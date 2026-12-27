@@ -107,9 +107,8 @@ struct ReviewView: View {
             HStack(spacing: 10) {
                 pick(.category(.onThisDay), icon: "calendar", color: .butter, count: model.summary(of: .onThisDay)?.count)
                 pick(.category(.screenshots), icon: "camera.viewfinder", color: .mint, count: model.summary(of: .screenshots)?.count)
-                pick(.longestVideos, icon: "video", color: .sky, count: model.summary(of: .videos)?.count)
+                pick(.category(.videos), icon: "video", color: .sky, count: model.summary(of: .videos)?.count)
                 pick(.similar, icon: "square.stack.3d.up", color: .lilac, count: nil)
-                pick(.shortVideos, icon: "timer", color: .rose, count: model.targetCount(.shortVideos))
                 pick(.random, icon: "shuffle", color: .aqua, count: nil)
                 pick(.all, icon: "photo.stack", color: .sand, count: model.items.count)
             }
@@ -124,7 +123,10 @@ struct ReviewView: View {
     /// Hidden when there is nothing in it. Those without a count are always offered.
     @ViewBuilder private func pick(_ scope: Scope, icon: String, color: Color, count: Int?) -> some View {
         if count != 0 {
-            Button { if scope == .similar { path.append(scope) } else { model.review(scope) } } label: {
+            Button {
+                // These have a page of their own. The others start right away.
+                if scope == .similar || scope == .category(.videos) { path.append(scope) } else { model.review(scope) }
+            } label: {
                 VStack(alignment: .leading, spacing: 12) {
                     Image(systemName: icon).font(.headline).frame(height: 22)
                     Text(scope.title).font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.8)

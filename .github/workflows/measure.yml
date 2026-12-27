@@ -1,0 +1,69 @@
+# Compares the app's own measure with VMAF, on real videos and with Apple's encoder. Only started by hand.
+# The videos come from YouTube's public UGC dataset (media.withyoutube.com).
+name: Measure quality
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    name: ${{ matrix.clips }}
+    runs-on: macos-26
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        clips:
+          - Vlog_1080P-45c9 HowTo_1080P-13aa Sports_1080P-3a3b
+          - Sports_2160P-086d Vlog_1080P-2394
+          - Vlog_2160P-2953 Sports_1080P-3db7
+          - Sports_2160P-324e Vlog_1080P-010b
+          - Vlog_2160P-408f Sports_1080P-0640
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Get the videos
+        run: |
+          brew install ffmpeg &
+          mkdir -p clips
+          for name in ${{ matrix.clips }}; do
+            size=300000000; case $name in *2160P*) size=880000000;; esac
+            kind=${name#*_}; kind=${kind%P-*}
+            for i in 0 1 2 3; do
+              curl -sf -r $((i * size / 4))-$(((i + 1) * size / 4 - 1)) -o clips/$name.$i \
+                "https://storage.googleapis.com/ugc-dataset/original_videos/${name%%_*}/${kind}P/$name.mkv" &
+            done
+          done
+          wait
+          ffmpeg -hide_banner -filters 2>/dev/null | grep vmaf
+          for name in ${{ matrix.clips }}; do
+            cat clips/$name.[0-3] > clips/$name.mkv; rm clips/$name.[0-3]
+            # As large as an iPhone would record it.
+            rate=8M; case $name in *2160P*) rate=26M;; esac
+            ffmpeg -v error -i clips/$name.mkv -an -pix_fmt yuv420p -c:v hevc_videotoolbox -b:v $rate -tag:v hvc1 clips/clip-$name.mov || true
+            rm clips/$name.mkv
+          done
+          ls -la clips
+
+      - name: Make copies
+        run: CLIPS="$PWD/clips" swift test -c release -Xswiftc -enable-testing --filter CalibrationTests | tee result.txt
+
+      - name: Compare them with VMAF
+        run: |
+          for copy in clips/copy_* clips/made_*; do
+            test -f "$copy" || continue
+            name=$(basename "$copy" .mov); clip=${name#*_}; clip=${clip%_*}; clip=${clip%_*}
+            size=$(ffprobe -v error -select_streams v -show_entries stream=width,height -of csv=p=0 clips/$clip.mov | tr -d '\n' | cut -d, -f1,2)
+            w=${size%,*}; h=${size#*,}; model=vmaf_v0.6.1; test "$h" -lt 1500 || model=vmaf_4k_v0.6.1
+            ffmpeg -hide_banner -nostdin -i "$copy" -i clips/$clip.mov -lavfi \
+              "[0:v]scale=$w:$h:flags=bicubic,settb=1/1000,setpts=N[a];[1:v]settb=1/1000,setpts=N[b];[a][b]libvmaf=model='version=$model':n_threads=4:n_subsample=5" \
+              -f null - 2>&1 | sed -n "s/.*VMAF score: /VMAF $name /p" | tee -a result.txt
+          done
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: result-${{ strategy.job-index }}
+          path: result.txt

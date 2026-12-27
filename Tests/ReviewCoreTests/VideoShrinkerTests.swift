@@ -18,7 +18,7 @@ final class VideoShrinkerTests: XCTestCase {
     ) async throws -> (before: AVURLAsset, after: AVURLAsset, plan: ShrinkPlan) {
         let before = AVURLAsset(url: source)
         let facts = try await VideoShrinker.facts(of: before, bytes: size(source))
-        let plan = try XCTUnwrap(ShrinkPlan.all(for: facts).last)
+        let plan = try XCTUnwrap(ShrinkPlan(.smaller, base: 2.2, facts: facts))
         let target = folder.appendingPathComponent("out").appendingPathExtension(source.pathExtension)
         try await VideoShrinker.shrink(before, facts: facts, plan: plan, to: target, type: type, date: date) { _ in }
         print("\(source.lastPathComponent): \(size(source)) -> \(size(target)), estimated \(plan.bytes)")
@@ -203,7 +203,7 @@ final class VideoShrinkerTests: XCTestCase {
     func testStoppingLeavesNothing() async throws {
         let source = AVURLAsset(url: here.appendingPathComponent("Media/hdr-turned.mp4"))
         let facts = try await VideoShrinker.facts(of: source, bytes: size(source.url))
-        let plan = try XCTUnwrap(ShrinkPlan.all(for: facts).first)
+        let plan = try XCTUnwrap(ShrinkPlan(.best, base: 5.5, facts: facts))
         let target = folder.appendingPathComponent("stopped.mp4")
         let task = Task {
             withUnsafeCurrentTask { $0?.cancel() }
@@ -221,7 +221,7 @@ final class VideoShrinkerTests: XCTestCase {
         let source = AVURLAsset(url: here.deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("UITests/Media/video-big.MOV"))
         let facts = try await VideoShrinker.facts(of: source, bytes: size(source.url))
-        let plan = try XCTUnwrap(ShrinkPlan.all(for: facts).first)
+        let plan = try XCTUnwrap(ShrinkPlan(.best, base: 5.5, facts: facts))
         for round in 1...8 {
             let target = folder.appendingPathComponent("stopped-\(round).mov")
             let task = Task {

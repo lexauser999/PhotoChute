@@ -73,12 +73,31 @@ struct ScopeGrid: View {
     @State private var kind: ShrinkState.Kind?
     @State private var choices: [MediaFilter] = []
     @ObservedObject private var videos: VideoStates
+    /// The place of each video on the Videos page. It stays while someone is there, whatever is found out meanwhile.
+    @State private var places: [String: Int] = [:]
+    @State private var total: VideoTotal?
+    @State private var headHeight: CGFloat = 0
+    @AppStorage("hidesCoarse") private var hidesCoarse = false
     @State private var toast: Toast?
     @State private var sheet: Sheet?
     @State private var isSelecting = false
     @State private var selected: Set<String> = []
     /// Changes with the items, so the grid doesn't have to compare them.
     @State private var version = UUID()
+
+    /// What all videos take, and what could be saved.
+    private struct VideoTotal {
+        var count = 0
+        var bytes: Int64 = 0
+        var saving: Int64 = 0
+        var lots: Set<String> = []
+        /// Copies from before 1.9 that could be better.
+        var coarse: [(original: Item, copy: Item)] = []
+        var lostCoarse = 0
+    }
+
+    /// The page where videos are made smaller.
+    private var isVideoPage: Bool { scope == .category(.videos) && !isDeck && onPick == nil }
 
     private enum Sheet: Identifiable {
         case albums([Item]), shrink([Item])
@@ -120,7 +139,7 @@ struct ScopeGrid: View {
                     EmptyNote(icon: "photo.on.rectangle", title: "Nothing here", text: "Matching photos and videos will show up here.")
                 } else {
                     GridView(
-                        model: model, items: items, version: version, hasMonths: scope == .all, topSpace: hasChips ? 52 : 0,
+                        model: model, items: items, version: version, hasMonths: scope == .all, topSpace: headHeight,
                         bottomSpace: 84, videoVersion: scope.isAboutSize ? videos.version : 0,
                         isSelecting: $isSelecting, selected: $selected, scope: scope, part: part,
                         focus: focus, onPick: onPick
@@ -136,10 +155,22 @@ struct ScopeGrid: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .overlay(alignment: .top) { if hasChips { chips } }
+        .overlay(alignment: .top) {
+            VStack(spacing: 0) {
+                if isVideoPage, let total { overview(total) }
+                if hasChips { chips }
+            }
+            .background(Color.canvas.opacity(0.94))
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headHeight = $0 }
+        }
         .background(Color.canvas.ignoresSafeArea())
         .task(id: Version(library: model.version, isReversed: isDeck ? model.deck?.isReversed : nil)) {
-            let found = isDeck ? (model.deck?.all ?? []).compactMap { model.item($0) } : model.items(in: scope)
+            var found = isDeck ? (model.deck?.all ?? []).compactMap { model.item($0) } : model.items(in: scope)
+            if isVideoPage {
+                await videos.measure(found)
+                guard !Task.isCancelled else { return }
+                found = inOrder(found)
+            }
             all = found
             // Only what tells some of them apart.
             choices = isTab || scope.isAboutSize ? [] : MediaFilter.allCases.filter { filter in
@@ -149,12 +180,19 @@ struct ScopeGrid: View {
             }
             if !choices.contains(part) { part = .all }
             narrow()
+            addUp()
             if scope.isAboutSize { await videos.look(at: found) }
         }
         .onChange(of: part) { _, _ in narrow() }
         .onChange(of: kind) { _, _ in narrow() }
-        .onChange(of: videos.version) { _, _ in if kind != nil { narrow() } }
-        .onChange(of: model.decisions) { _, _ in if part == .open || kind != nil { narrow() } }
+        .onChange(of: videos.version) { _, _ in
+            if kind != nil { narrow() }
+            addUp()
+        }
+        .onChange(of: model.decisions) { _, _ in
+            if part == .open || kind != nil { narrow() }
+            addUp()
+        }
         .sheet(item: $sheet) { sheet in
             switch sheet {
             case .albums(let items): AlbumPicker(items: items, model: model) { toast = Toast($0) }
@@ -195,7 +233,110 @@ struct ScopeGrid: View {
         }
         .dynamicTypeSize(...DynamicTypeSize.xLarge)
         .frame(height: 52)
-        .background(Color.canvas.opacity(0.92))
+    }
+
+    // MARK: Videos
+
+    /// Those with most to save first. New ones come first of all, without moving the others.
+    private func inOrder(_ found: [Item]) -> [Item] {
+        let known = found.filter { places[$0.id] != nil }.sorted { places[$0.id]! < places[$1.id]! }
+        let new = found.filter { places[$0.id] == nil }
+            .map { (item: $0, saving: videos.state(of: $0)?.canSave ?? 0, bytes: videos.bytes(of: $0) ?? 0) }
+            .sorted { ($0.saving, $0.bytes) > ($1.saving, $1.bytes) }.map(\.item)
+        let all = new + known
+        places = Dictionary(all.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return all
+    }
+
+    private func addUp() {
+        guard isVideoPage, let all else { return }
+        var new = VideoTotal()
+        for item in all where !model.isQueued(item.id) {
+            new.count += 1
+            new.bytes += videos.bytes(of: item) ?? 0
+            guard !model.shrinks.isBusy(item.id), let state = videos.state(of: item) else { continue }
+            new.saving += state.canSave ?? 0
+            if state.kind == .lots { new.lots.insert(item.id) }
+        }
+        if !hidesCoarse {
+            new.coarse = model.coarseCopies
+            new.lostCoarse = model.lostCoarseCopies
+        }
+        total = new
+    }
+
+    private func overview(_ total: VideoTotal) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("\(total.count.formatted()) \(total.count == 1 ? "video" : "videos"), \(sizeText(total.bytes))").font(.title3.bold())
+                    Text(total.saving > 0 ? "About \(sizeText(total.saving)) could be saved" : "Nothing left to save")
+                        .font(.subheadline).foregroundColor(.subdued)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("videoTotal")
+                Spacer(minLength: 8)
+                if !total.lots.isEmpty, !isSelecting {
+                    Button {
+                        kind = nil
+                        isSelecting = true
+                        selected = total.lots
+                    } label: {
+                        Text("Select \(total.lots.count.formatted()) with lots to save").font(.subheadline.weight(.semibold))
+                            .multilineTextAlignment(.center).lineLimit(2).minimumScaleFactor(0.7)
+                            .foregroundColor(.black).padding(.horizontal, 14).frame(maxWidth: 170, minHeight: 44)
+                    }
+                    .buttonStyle(TileButtonStyle(fill: .white, radius: 22))
+                    .accessibilityIdentifier("selectLots")
+                }
+            }
+            if let progress = videos.progress {
+                Text("Looking at your videos, \(progress.done.formatted()) of \(progress.total.formatted())")
+                    .font(.footnote).foregroundColor(.subdued)
+            }
+            if !total.coarse.isEmpty, !isSelecting { repair(total) }
+        }
+        .monospacedDigit()
+        .dynamicTypeSize(...DynamicTypeSize.xLarge)
+        .padding(.horizontal, 16)
+        .padding(.top, 10)
+        .padding(.bottom, 4)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// Copies in 720p that earlier versions made, while the better original still exists.
+    private func repair(_ total: VideoTotal) -> some View {
+        let count = total.coarse.count
+        let lost = total.lostCoarse == 0 ? "" : " \(total.lostCoarse.formatted()) more have no original left."
+        return HStack(spacing: 4) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(count == 1 ? "1 copy is only 720p" : "\(count.formatted()) copies are only 720p").font(.subheadline.weight(.semibold))
+                Text("Their originals are still here, so they can be made again, better.\(lost)")
+                    .font(.footnote).foregroundColor(.subdued).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 4)
+            Button {
+                let copies = Dictionary(total.coarse.map { ($0.original.id, $0.copy.id) }, uniquingKeysWith: { first, _ in first })
+                model.shrinks.add(total.coarse.map(\.original), .video(.smaller, nil)) { copies[$0.id] }
+                toast = Toast("Making better \(count == 1 ? "copy" : "copies"). The old \(count == 1 ? "one goes" : "ones go") to the trash")
+                addUp()
+            } label: {
+                Text("Make Better").font(.subheadline.weight(.semibold)).padding(.horizontal, 12).frame(minHeight: 44)
+            }
+            .buttonStyle(TileButtonStyle(fill: .white.opacity(0.14), radius: 22))
+            .accessibilityIdentifier("repairCopies")
+            Button {
+                hidesCoarse = true
+                addUp()
+            } label: {
+                Image(systemName: "xmark").font(.footnote.bold()).foregroundColor(.subdued)
+                    .frame(width: 36, height: 44).contentShape(Rectangle())
+            }
+            .accessibilityLabel("Don't show this again")
+            .accessibilityIdentifier("hideRepair")
+        }
+        .padding(.leading, 14).padding(.vertical, 8).padding(.trailing, 4)
+        .background(Color.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
     private var selectButton: some View {
@@ -250,7 +391,7 @@ struct ScopeGrid: View {
         } else if onPick == nil, !isTab, !items.isEmpty {
             // As shown, because a mix would come out differently the second time.
             Button {
-                if part == .all, kind == nil { model.review(scope) } else { model.review(scope, part: part, ids: items.map(\.id)) }
+                if part == .all, kind == nil, !isVideoPage { model.review(scope) } else { model.review(scope, part: part, ids: items.map(\.id)) }
             } label: {
                 Label("Review \(itemCount(items.count))", systemImage: "hand.draw.fill")
                     .font(.headline.monospacedDigit()).foregroundColor(.black)
@@ -264,6 +405,14 @@ struct ScopeGrid: View {
     }
 
     @ViewBuilder private func actions(_ items: [Item]) -> some View {
+        // That is what this page is for, so it isn't hidden in the menu.
+        if isVideoPage {
+            Button { sheet = .shrink(chosen(items)) } label: {
+                Image(systemName: "arrow.down.right.and.arrow.up.left").frame(width: 44, height: 44).contentShape(Rectangle())
+            }
+            .accessibilityLabel("Make smaller")
+            .accessibilityIdentifier("shrinkSelected")
+        }
         Button { sheet = .albums(chosen(items)) } label: {
             Image(systemName: "rectangle.stack.badge.plus").frame(width: 44, height: 44).contentShape(Rectangle())
         }
@@ -277,7 +426,7 @@ struct ScopeGrid: View {
                 Label("Favourite", systemImage: "heart")
             }
             let videos = chosen(items).filter { $0.info.kind == .video }
-            if !videos.isEmpty {
+            if !videos.isEmpty, !isVideoPage {
                 Button { sheet = .shrink(videos) } label: {
                     Label(videos.count == 1 ? "Make Video Smaller" : "Make \(videos.count.formatted()) Videos Smaller",
                           systemImage: "arrow.down.right.and.arrow.up.left")

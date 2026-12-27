@@ -25,6 +25,8 @@ private final class Stage {
     /// Only the latest request counts.
     private var attempt = 0
     private var watch: Task<Void, Never>?
+    /// Only the full quality, for comparing.
+    private(set) var isBest = false
 
     init() {
         player.isMuted = true
@@ -34,8 +36,9 @@ private final class Stage {
     }
 
     /// Also from iCloud, where it starts to play before all of it has arrived.
-    func load(_ item: Item, allowDownload: Bool) {
+    func load(_ item: Item, allowDownload: Bool, isBest: Bool = false) {
         clear()
+        self.isBest = isBest
         id = item.id
         state = .loading(nil)
         ask(item, allowDownload: allowDownload)
@@ -45,6 +48,12 @@ private final class Stage {
             try? await Task.sleep(nanoseconds: 12_000_000_000)
             guard !Task.isCancelled, let self, self.attempt == first, case .loading(.none) = self.state else { return }
             self.ask(item, allowDownload: allowDownload)
+            let second = self.attempt
+            try? await Task.sleep(nanoseconds: 20_000_000_000)
+            // Then there is a button to try again.
+            guard !Task.isCancelled, self.attempt == second, case .loading(.none) = self.state else { return }
+            self.attempt += 1
+            self.state = .failed
         }
     }
 
@@ -53,7 +62,7 @@ private final class Stage {
         let attempt = attempt
         if let request { PHImageManager.default().cancelImageRequest(request) }
         let options = PHVideoRequestOptions()
-        options.deliveryMode = .automatic
+        options.deliveryMode = isBest ? .highQualityFormat : .automatic
         options.isNetworkAccessAllowed = allowDownload
         options.progressHandler = { [weak self] value, _, _, _ in
             DispatchQueue.main.async {
@@ -113,6 +122,8 @@ final class MediaController: ObservableObject {
     @Published private(set) var time = 0.0
     @Published private(set) var isPlaying = false
     @Published private(set) var isSoundOn = false
+    /// To compare two videos, iOS must not show a lighter version of one of them.
+    var needsBest = false
     /// While a card moves, starting a video has to wait.
     var isBusy: () -> Bool = { false }
 
@@ -163,7 +174,7 @@ final class MediaController: ObservableObject {
                 if item.info.kind == .video {
                     // The picture that is leaving belongs to the other one from now on.
                     if waiting.id != item.id || waiting.needsLoading {
-                        waiting.load(item, allowDownload: !Connection.shared.isLow)
+                        waiting.load(item, allowDownload: !Connection.shared.isLow, isBest: needsBest)
                     }
                     swap(&active, &waiting)
                     follow()
@@ -177,7 +188,7 @@ final class MediaController: ObservableObject {
             guard token == current else { return }
             if self.item?.info.kind != .video { active.clear() }
             if let next, next.info.kind == .video {
-                if waiting.id != next.id { waiting.load(next, allowDownload: !Connection.shared.isMetered) }
+                if waiting.id != next.id { waiting.load(next, allowDownload: !Connection.shared.isMetered, isBest: needsBest) }
             } else {
                 waiting.clear()
             }
@@ -270,6 +281,9 @@ final class MediaController: ObservableObject {
                 guard let self, self.token == current, self.phase == .loading(nil), !self.isLiveArriving else { return }
                 if let old = self.liveRequest { PHImageManager.default().cancelImageRequest(old) }
                 self.loadLive(item, isSecondTime: true)
+                try? await Task.sleep(nanoseconds: 20_000_000_000)
+                guard self.token == current, self.phase == .loading(nil), !self.isLiveArriving else { return }
+                self.phase = .failed
             }
         }
         let scale = host.traitCollection.displayScale
@@ -303,7 +317,7 @@ final class MediaController: ObservableObject {
     func tryAgain() {
         guard phase == .failed || phase == .inCloud, let item else { return }
         if item.info.kind == .video {
-            active.load(item, allowDownload: true)
+            active.load(item, allowDownload: true, isBest: needsBest)
             follow()
         } else {
             loadLive(item)

@@ -64,12 +64,12 @@ enum MediaFilter: String, CaseIterable, Identifiable {
 
 /// A part of the library that can be browsed or reviewed.
 enum Scope: Hashable {
-    case all, random, longestVideos
+    case all, random
     /// The newest photos, a week's worth.
     case recent
     /// Everything, largest file first.
     case largest
-    case oldScreenshots, shortVideos, largeVideos
+    case oldScreenshots, shortVideos
     /// One group of photos that look alike.
     case similar
     case year(Int)

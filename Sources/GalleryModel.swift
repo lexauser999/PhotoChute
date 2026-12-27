@@ -69,10 +69,6 @@ final class GalleryModel: NSObject, ObservableObject {
     /// How many sizes have been read, or nil when that is finished.
     @Published private(set) var measured: Int?
     private(set) var sizes: [String: Int64] = [:]
-    /// Leaves out what was kept before. Someone who wants a second look can turn it off.
-    @Published var skipsKept = UserDefaults.standard.bool(forKey: "skipsKept") {
-        didSet { UserDefaults.standard.set(skipsKept, forKey: "skipsKept") }
-    }
     @Published private var state = ReviewState() {
         didSet {
             doneCounts = nil
@@ -185,13 +181,9 @@ final class GalleryModel: NSObject, ObservableObject {
             // What was decided before doesn't come back, until nothing else is left.
             let open = items.filter { !state.isDone($0.id) }
             return (open.isEmpty ? items : open).shuffled()
-        case .longestVideos:
-            return items.filter { $0.info.kind == .video }.sorted { $0.info.duration > $1.info.duration }
         case .largest:
             return items.compactMap { item in sizes[item.id].map { (item, $0) } }.sorted { $0.1 > $1.1 }.map(\.0)
         case .recent, .oldScreenshots, .shortVideos: return (contents.targets[scope] ?? []).compactMap { item($0) }
-        case .largeVideos:
-            return items(in: .largest).filter { $0.info.kind == .video && sizes[$0.id]! >= Target.largeVideo }
         case .similar: return []
         case .year(let year): return items.filter { $0.info.month.year == year }
         case .day(let month, let day):
@@ -254,7 +246,7 @@ final class GalleryModel: NSObject, ObservableObject {
     ) {
         // A list on screen can be a moment older than the library.
         let ids = (ids ?? items(in: scope).map(\.id)).filter { item($0) != nil }
-        deck = Deck(scope: scope, part: part, ids: ids, isReversed: isReversed, from: first, isSkipped: skip(in: scope, isChosen: first != nil))
+        deck = Deck(scope: scope, part: part, ids: ids, isReversed: isReversed, from: first, isSkipped: state.isQueued)
         feed.isPaused = true
     }
 
@@ -270,17 +262,8 @@ final class GalleryModel: NSObject, ObservableObject {
     /// The whole set again.
     func showAll() { deck?.showAll() }
 
-    /// What swiping passes over: always the trash, and kept items if someone asked for that.
-    /// Not when they picked the place themselves, because then they expect its neighbours.
-    private func skip(in scope: Scope, isChosen: Bool) -> Deck.Test {
-        let state = self.state
-        guard skipsKept, !isChosen, scope != .similar else { return state.isQueued }
-        return state.isDone
-    }
-
-    private var isSkipped: Deck.Test {
-        deck.map { skip(in: $0.scope, isChosen: $0.startsAtChoice) } ?? state.isQueued
-    }
+    /// Swiping passes over what is in the trash.
+    private var isSkipped: Deck.Test { state.isQueued }
 
     /// The first item nobody has decided yet, if that isn't where the deck is now.
     var resumePoint: (id: String, number: Int)? {
@@ -322,13 +305,6 @@ final class GalleryModel: NSObject, ObservableObject {
     }
 
     func reverseDeck() { deck?.reverse(isDone: state.isDone, isSkipped: isSkipped) }
-
-    /// Turning it on moves on from an item that was already kept.
-    func setSkipsKept(_ isOn: Bool) {
-        skipsKept = isOn
-        if !isOn { showAll() }
-        if isOn, let deck { self.deck?.pass(isSkipped: skip(in: deck.scope, isChosen: false)) }
-    }
 
     func jump(to id: String) { deck?.jump(to: id) }
 
@@ -496,12 +472,68 @@ final class GalleryModel: NSObject, ObservableObject {
     // MARK: Smaller copies
 
     func hasSmallerCopy(_ id: String) -> Bool { state.hasSmallerCopy(id) }
+    func smallerCopy(of id: String) -> String? { state.copy(of: id) }
     /// The size of the video this one was made from, if it is a smaller copy.
     func madeFrom(_ id: String) -> Int64? { state.made[id]?.before }
 
-    /// After a smaller copy was saved. Whoever is looking at the original stays there.
-    /// Returns whether the original is in the trash now.
-    func addSmaller(_ id: String, before: Int64, after: Int64, copy: String?) async -> Bool {
+    /// An original and its smaller copy, if both are still there. It doesn't matter which of them is asked for.
+    func pair(_ id: String) -> (original: Item, copy: Item)? {
+        guard let original = state.copy(of: id) != nil ? id : state.original(of: id),
+              let copy = state.copy(of: original), let first = item(original), let second = item(copy) else { return nil }
+        return (first, second)
+    }
+
+    /// Takes the original back and puts its smaller copy in the trash. Nil if iOS doesn't allow that.
+    func useOriginal(_ id: String) -> Deck.Action? {
+        guard let pair = pair(id), !submitted.contains(pair.original.id), !submitted.contains(pair.copy.id), canDelete(pair.copy) else { return nil }
+        return sort([pair.original, pair.copy], keeping: [pair.original.id])
+    }
+
+    /// Puts something back that has a smaller copy, after asking which of the two should stay.
+    /// Returns what to say about it, or nil if someone changed their mind.
+    @discardableResult
+    func putBack(_ items: [Item], asKept: Bool = true) async -> (text: String, action: Deck.Action)? {
+        let doubled = items.filter { state.isQueued($0.id) && pair($0.id)?.original.id == $0.id }
+        var isBoth = false
+        if !doubled.isEmpty {
+            let isOne = doubled.count == 1
+            let answer = await Presenter.ask(
+                isOne ? "There is a smaller copy of this" : "\(doubled.count.formatted()) of these have smaller copies",
+                "The \(isOne ? "copy is" : "copies are") in your library. Which should stay?",
+                [(isOne ? "Only the Original" : "Only the Originals", .default), ("Both", .default)])
+            guard let answer else { return nil }
+            isBoth = answer == 1
+        }
+        let copies = isBoth ? [] : doubled.compactMap { pair($0.id)?.copy }
+        // Someone may have taken their time to answer.
+        let back = items.filter { state.isQueued($0.id) && !submitted.contains($0.id) }
+        guard !back.isEmpty else { return nil }
+        var action = apply(false, back, asKept: asKept)
+        action.changes += apply(true, copies.filter { !submitted.contains($0.id) && $0.asset.canPerform(.delete) }).changes
+        action = record(action)
+        let count = items.count == 1 ? "Taken out of the trash" : "\(itemCount(back.count)) put back"
+        return (count + (doubled.isEmpty ? "" : isBoth ? ". The smaller copy stays too" : ". The smaller copy is in there instead"), action)
+    }
+
+    /// Copies that an older version made in 720p although the original has more, with their originals.
+    var coarseCopies: [(original: Item, copy: Item)] {
+        state.made.keys.compactMap { pair($0) }.filter { pair in
+            let sides = [pair.original, pair.copy].map { min($0.asset.pixelWidth, $0.asset.pixelHeight) }
+            return pair.copy.info.kind == .video && sides[1] <= 720 && sides[0] > 730 && !shrinks.isBusy(pair.original.id)
+        }.sorted { ($0.original.info.date ?? .distantPast) > ($1.original.info.date ?? .distantPast) }
+    }
+
+    /// The same without an original to make a better one from.
+    var lostCoarseCopies: Int {
+        state.made.keys.filter { id in
+            guard let copy = item(id), copy.info.kind == .video, !state.isQueued(id), state.original(of: id) == nil else { return false }
+            return min(copy.asset.pixelWidth, copy.asset.pixelHeight) <= 720
+        }.count
+    }
+
+    /// After a smaller copy was saved. Whoever is looking at the original stays there. `old` is a worse copy, which
+    /// goes to the trash. Returns whether the original is in the trash now.
+    func addSmaller(_ id: String, before: Int64, after: Int64, copy: String?, replacing old: String? = nil) async -> Bool {
         var new = state
         new.addSmaller(id, before: before, after: after, copy: copy)
         // The copy isn't new to anyone, so it doesn't have to be decided again.
@@ -511,6 +543,10 @@ final class GalleryModel: NSObject, ObservableObject {
             chute.append(item)
             lastDeleted = 0
             if deck?.current == id { trashedOnScreen = id }
+        }
+        if let old, old != copy, let item = item(old), item.asset.canPerform(.delete), !new.isQueued(old) {
+            new.setQueued(true, old)
+            chute.append(item)
         }
         state = new
         // The app may be in the background and closed at any moment.
@@ -592,7 +628,7 @@ final class GalleryModel: NSObject, ObservableObject {
             } catch {
                 for id in ids { favourites[id] = nil }
                 if (error as? PHPhotosError)?.code != .userCancelled {
-                    Presenter.alert("The favourite couldn't be changed. \(error.localizedDescription)")
+                    Presenter.alert("The favourite couldn't be changed. \(plainText(error))")
                 }
             }
         }
@@ -649,7 +685,7 @@ final class GalleryModel: NSObject, ObservableObject {
         } catch {
             // The chute stays as it was.
             if (error as? PHPhotosError)?.code != .userCancelled {
-                Presenter.alert("Nothing was deleted. \(error.localizedDescription)")
+                Presenter.alert("Nothing was deleted. \(plainText(error))")
             }
             return
         }
@@ -660,6 +696,10 @@ final class GalleryModel: NSObject, ObservableObject {
         for id in ids { frames[id] = nil }
         lastDeleted = ids.count
         Haptics.success()
+        #if DEBUG
+        Patience.makeRoom()
+        #endif
+        shrinks.goOn()
         await load(await PhotoLibrary.fetch())
         if busy > 0 {
             Presenter.alert("\(itemCount(busy)) left in the trash, still being made smaller.")
@@ -895,7 +935,7 @@ final class GalleryModel: NSObject, ObservableObject {
             // Once is enough. It is tried again with every decision.
             guard !hasWarnedAboutSaving else { return }
             hasWarnedAboutSaving = true
-            Presenter.alert("Progress couldn't be saved. \(error.localizedDescription)")
+            Presenter.alert("Progress couldn't be saved. \(plainText(error))")
         }
     }
 

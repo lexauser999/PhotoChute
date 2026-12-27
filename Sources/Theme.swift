@@ -1,3 +1,4 @@
+import Photos
 import SwiftUI
 
 /// Red is the trash. A solid dark red button is the only thing that deletes.
@@ -213,23 +214,71 @@ enum Presenter {
     static func alert(_ message: String) {
         let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "OK", style: .cancel))
-        front?.present(alert, animated: true)
+        Task { await show(alert) }
+    }
+
+    /// Asks something that can also be cancelled. Returns which answer it was. Nil also if it couldn't be asked, so
+    /// nothing ever happens without an answer.
+    static func ask(_ title: String, _ message: String, _ answers: [(title: String, style: UIAlertAction.Style)]) async -> Int? {
+        await withCheckedContinuation { done in
+            let answer = Answer(done)
+            let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+            for (index, choice) in answers.enumerated() {
+                alert.addAction(UIAlertAction(title: choice.title, style: choice.style) { _ in answer.give(index) })
+            }
+            alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in answer.give(nil) })
+            Task { await show(alert) }
+        }
+    }
+
+    /// While a page opens or closes, iOS ignores everything that is to be shown. So this waits, and looks whether it worked.
+    private static func show(_ alert: UIAlertController) async {
+        for _ in 0..<100 {
+            if let front, front.presentedViewController == nil, !front.isBeingPresented, !front.isBeingDismissed,
+               front.viewIfLoaded?.window != nil {
+                front.present(alert, animated: true)
+                if alert.presentingViewController != nil { return }
+            }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+    }
+
+    /// Answers exactly once. Without a tap, it does so when the question is gone.
+    private final class Answer: @unchecked Sendable {
+        private let lock = NSLock()
+        private var done: CheckedContinuation<Int?, Never>?
+
+        init(_ done: CheckedContinuation<Int?, Never>) { self.done = done }
+        deinit { give(nil) }
+
+        func give(_ index: Int?) {
+            let waiting = lock.withLock {
+                defer { done = nil }
+                return done
+            }
+            waiting?.resume(returning: index)
+        }
     }
 }
 
-extension Presenter {
-    /// Asks something that can also be cancelled. Returns which answer it was.
-    static func ask(_ title: String, _ message: String, _ answers: [(title: String, style: UIAlertAction.Style)]) async -> Int? {
-        guard let front else { return nil }
-        return await withCheckedContinuation { done in
-            let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
-            for (index, answer) in answers.enumerated() {
-                alert.addAction(UIAlertAction(title: answer.title, style: answer.style) { _ in done.resume(returning: index) })
-            }
-            alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in done.resume(returning: nil) })
-            front.present(alert, animated: true)
+/// What went wrong, in words that say what to do. `localizedDescription` is often only a number.
+func plainText(_ error: Error) -> String {
+    if VideoLibrary.isFull(error) { return "There isn't enough free space on this iPhone." }
+    let code = error as NSError
+    if let error = error as? PHPhotosError {
+        switch error.code {
+        case .networkAccessRequired, .networkError: return "It couldn't be loaded from iCloud. Check your connection and try again."
+        case .accessRestricted, .accessUserDenied: return "PhotoChute isn't allowed to change your photos. You can allow it in the Settings app."
+        default: break
         }
     }
+    if code.domain == NSURLErrorDomain { return "Check your connection and try again." }
+    // Words of our own, and what iOS says about files, can be understood.
+    if error is LocalizedError || (code.domain == NSCocoaErrorDomain && code.userInfo[NSFilePathErrorKey] != nil) {
+        return error.localizedDescription
+    }
+    let name = code.domain.replacingOccurrences(of: "ErrorDomain", with: "")
+    return "iOS reported a problem. Try again, or restart your iPhone if it stays that way. (\(name) \(code.code))"
 }
 
 // MARK: Words and numbers
@@ -293,12 +342,10 @@ extension Scope {
         case .all: return "All items"
         case .recent: return "Recents"
         case .random: return "Random"
-        case .longestVideos: return "Longest videos"
         case .largest: return "Largest files"
         case .similar: return "Similar photos"
         case .oldScreenshots: return "Old screenshots"
         case .shortVideos: return "Short videos"
-        case .largeVideos: return "Large videos"
         case .year(let year): return String(year)
         case .day(let month, let day): return month.dayText(day)
         case .month(let month): return month.title
@@ -312,7 +359,7 @@ extension Scope {
     /// Where it matters which videos were made smaller.
     var isAboutSize: Bool {
         switch self {
-        case .longestVideos, .largest, .largeVideos, .category(.videos): return true
+        case .largest, .category(.videos): return true
         default: return false
         }
     }
@@ -334,9 +381,11 @@ extension MediaFilter {
 extension ShrinkState.Kind {
     var title: String {
         switch self {
-        case .open: return "Not made smaller"
+        case .lots: return "Lots to save"
+        case .some: return "Some to save"
+        case .compact: return "Already compact"
         case .made: return "Made smaller"
-        case .nothing: return "Already compact"
+        case .impossible: return "Not possible"
         }
     }
 }

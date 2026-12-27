@@ -15,6 +15,7 @@ struct ReviewState: Codable, Equatable {
 
     /// What a smaller copy was made from. Kept for as long as the copy exists.
     struct Made: Codable, Equatable {
+        /// The size of what came first, also if it was made smaller more than once.
         let before: Int64
         let after: Int64
     }
@@ -115,7 +116,19 @@ struct ReviewState: Codable, Equatable {
 
     mutating func addSmaller(_ id: String, before: Int64, after: Int64, copy: String? = nil) {
         smaller[id] = Smaller(before: before, after: after, copy: copy)
-        if let copy { made[copy] = Made(before: before, after: after) }
+        if let copy { made[copy] = Made(before: made[id]?.before ?? before, after: after) }
+    }
+
+    /// The smaller copy that stands for this original, unless it is gone or about to go.
+    func copy(of id: String) -> String? {
+        guard hasSmallerCopy(id) else { return nil }
+        return smaller[id]?.copy
+    }
+
+    /// The original that this copy was made from, for as long as the app knows of it.
+    func original(of copy: String) -> String? {
+        guard made[copy] != nil else { return nil }
+        return smaller.first { $0.value.copy == copy && $0.value.isCopyGone != true }?.key
     }
 
     /// For what an older version left out.
@@ -134,13 +147,17 @@ struct ReviewState: Codable, Equatable {
         }
     }
 
-    func hasSmallerCopy(_ id: String) -> Bool { smaller[id].map { $0.isCopyGone != true } ?? false }
+    /// Not if that copy is in the trash. Then the original is the one that counts.
+    func hasSmallerCopy(_ id: String) -> Bool {
+        guard let pair = smaller[id], pair.isCopyGone != true else { return false }
+        return pair.copy.map { !isQueued($0) } ?? true
+    }
 
     var savedBytes: Int64 { max(0, shrunkBefore - shrunkAfter) }
 
     /// What emptying the chute would add to that.
     var waiting: (count: Int, bytes: Int64) {
-        let found = smaller.filter { queued.contains($0.key) && $0.value.isCopyGone != true }.values
+        let found = smaller.filter { queued.contains($0.key) && hasSmallerCopy($0.key) }.values
         return (found.count, found.reduce(0) { $0 + max(0, $1.before - $1.after) })
     }
 

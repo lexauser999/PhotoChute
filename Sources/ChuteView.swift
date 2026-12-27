@@ -104,16 +104,20 @@ struct ChuteView: View {
     }
 
     private func putSelectedBack() {
-        let action = withAnimation { model.setQueued(false, for: model.chute.filter { selected.contains($0.id) }) }
-        endOrStart()
-        guard !action.changes.isEmpty else { return }
-        toast = Toast("\(itemCount(action.changes.count)) put back") { model.takeBack(action) }
+        let items = model.chute.filter { selected.contains($0.id) }
+        Task {
+            guard let done = await model.putBack(items) else { return }
+            endOrStart()
+            toast = Toast(done.text) { model.takeBack(done.action) }
+        }
     }
 
     private func putAllBack() {
         // Nobody looked at each of them, so they are as open or as kept as they were.
-        let action = model.setQueued(false, for: model.chute, asKept: false)
-        toast = Toast("\(itemCount(action.changes.count)) put back") { model.takeBack(action) }
+        Task {
+            guard let done = await model.putBack(model.chute, asKept: false) else { return }
+            toast = Toast(done.text) { model.takeBack(done.action) }
+        }
     }
 
     private var empty: some View {
@@ -188,7 +192,12 @@ struct ChuteView: View {
     }
 
     private func putBackButton(_ item: Item) -> some View {
-        Button { withAnimation { _ = model.setQueued(false, for: [item]) } } label: {
+        Button {
+            Task {
+                guard let done = await model.putBack([item]) else { return }
+                toast = Toast(done.text) { model.takeBack(done.action) }
+            }
+        } label: {
             Image(systemName: "arrow.uturn.backward")
                 .font(.footnote.bold()).foregroundColor(.white)
                 .frame(width: 28, height: 28).background(.black.opacity(0.65), in: Circle())

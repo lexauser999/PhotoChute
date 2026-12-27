@@ -206,15 +206,12 @@ final class PhotoChuteUITests: XCTestCase {
         expect(1, chute: 0)
         XCTAssertFalse(app.buttons["resume"].exists)
 
-        // Kept items can be left out.
+        // Kept items stay in the set.
         app.buttons["keep"].tap()
         expect(2, chute: 0)
         app.buttons["closeDeck"].tap()
         monthRow.tap()
         expect(1, chute: 0)
-        option("Skip Kept Items")
-        expect(2, chute: 0)
-        option("Skip Kept Items")
 
         // A month reviewed to the end is marked on the overview.
         startOver(1)
@@ -424,7 +421,8 @@ final class PhotoChuteUITests: XCTestCase {
 
         // The next video starts on its own.
         app.launch()
-        openDeck("pick-Longest videos")
+        openVideos()
+        app.buttons["reviewThese"].tap()
         XCTAssertTrue(app.buttons["Pause"].waitForExistence(timeout: 20), app.debugDescription)
         snapshot("11-deck-video", after: 2)
         photo.swipeLeft()
@@ -515,12 +513,12 @@ final class PhotoChuteUITests: XCTestCase {
         XCTAssertTrue(clips.firstMatch.waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertEqual(clips.count, 1)
         // Every tile says what could be saved.
-        let known = expectation(for: NSPredicate(format: "value CONTAINS 'Not made smaller yet'"), evaluatedWith: clips.firstMatch)
+        let known = expectation(for: NSPredicate(format: "value CONTAINS 'to save, about'"), evaluatedWith: clips.firstMatch)
         wait(for: [known], timeout: 40)
         snapshot("16-states")
         app.buttons["filter-made"].tap()
         XCTAssertTrue(app.staticTexts["None of these"].waitForExistence(timeout: 10), app.debugDescription)
-        app.buttons["filter-open"].tap()
+        app.buttons["filter-lots"].tap()
         XCTAssertTrue(clips.firstMatch.waitForExistence(timeout: 10), app.debugDescription)
         app.buttons["All"].firstMatch.tap()
         clips.firstMatch.tap()
@@ -532,9 +530,26 @@ final class PhotoChuteUITests: XCTestCase {
         app.buttons["more"].tap()
         XCTAssertTrue(app.buttons["Make Smaller"].waitForExistence(timeout: 10))
         app.buttons["Make Smaller"].tap()
-        XCTAssertTrue(app.buttons["shrink-balanced"].waitForExistence(timeout: 30), app.debugDescription)
+        snapshot("16-shrink-trying", after: 0)
+        XCTAssertTrue(app.buttons["comparePieces"].waitForExistence(timeout: 90), app.debugDescription)
         snapshot("16-shrink")
-        app.buttons["shrink-balanced"].tap()
+        XCTAssertFalse(app.buttons["shrink-hd"].exists, "It isn't larger than that")
+        // The pieces that were tried, beside the original.
+        app.buttons["comparePieces"].tap()
+        XCTAssertTrue(app.buttons["piecesPlay"].waitForExistence(timeout: 10), app.debugDescription)
+        snapshot("16-pieces", after: 2)
+        let line = app.descendants(matching: .any)["piecesLine"].firstMatch
+        let was = line.frame.midX
+        line.press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.5)))
+        XCTAssertLessThan(line.frame.midX, was - 40)
+        app.buttons["piecesPlay"].tap()
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).doubleTap()
+        snapshot("16-pieces-zoomed")
+        app.buttons["closePieces"].tap()
+        sleep(1)
+        let choice = app.buttons["shrink-smaller"].exists ? "shrink-smaller" : "shrink-best"
+        XCTAssertTrue(app.buttons[choice].exists, "The choices are still there after comparing")
+        app.buttons[choice].tap()
 
         // The app stays usable, and the ring tells how far it is.
         XCTAssertTrue(shrinks.waitForExistence(timeout: 10), app.debugDescription)
@@ -596,12 +611,50 @@ final class PhotoChuteUITests: XCTestCase {
             if !app.buttons["inTrash"].exists {
                 XCTAssertEqual(details(names), before)
                 snapshot("16-smaller")
-                return
+                return useTheOriginalAgain(clips)
             }
             app.buttons["closeDeck"].tap()
             sleep(1)
         }
         XCTFail("The smaller video is missing")
+    }
+
+    /// Someone changes their mind. The copy is on screen, and its original in the trash.
+    private func useTheOriginalAgain(_ clips: XCUIElementQuery) {
+        option("Original and Copy")
+        XCTAssertTrue(app.buttons["pairOriginalAgain"].waitForExistence(timeout: 10), app.debugDescription)
+        snapshot("16-pair", after: 2)
+        XCTAssertFalse(app.buttons["pairBetter"].exists, "The copy has the same resolution")
+        app.buttons["pairOriginalAgain"].tap()
+        sleep(2)
+        XCTAssertEqual(number(in: chuteButton.label), 1, "Now the copy is in the trash")
+        snapshot("16-original-again")
+        app.buttons["closeDeck"].tap()
+        // It counts as a video like any other again.
+        let open = clips.matching(NSPredicate(format: "value CONTAINS 'to save'")).firstMatch
+        XCTAssertTrue(open.waitForExistence(timeout: 20), app.debugDescription)
+        // Putting the copy back as well is a question of which one should stay. Here it is the only thing in the trash.
+        chuteButton.tap()
+        XCTAssertTrue(app.buttons["putBack"].firstMatch.waitForExistence(timeout: 10), app.debugDescription)
+        app.buttons["putBack"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["The trash is empty"].waitForExistence(timeout: 10), app.debugDescription)
+        app.navigationBars["Trash"].buttons["Close"].tap()
+        // With both in the library, the original goes and comes back.
+        open.press(forDuration: 1.5)
+        XCTAssertTrue(app.buttons["Move to Trash"].waitForExistence(timeout: 10), app.debugDescription)
+        app.buttons["Move to Trash"].tap()
+        sleep(1)
+        chuteButton.tap()
+        XCTAssertTrue(app.buttons["putBack"].firstMatch.waitForExistence(timeout: 10), app.debugDescription)
+        app.buttons["putBack"].firstMatch.tap()
+        if app.alerts.buttons["Only the Original"].waitForExistence(timeout: 5) {
+            snapshot("16-which-stays")
+            app.alerts.buttons["Only the Original"].tap()
+            sleep(1)
+            XCTAssertEqual(app.buttons.matching(identifier: "chuteItem").count, 1, "The copy took its place")
+            snapshot("16-swapped")
+        }
+        app.navigationBars["Trash"].buttons["Close"].tap()
     }
 
     func test8SimilarPhotos() {
@@ -659,27 +712,170 @@ final class PhotoChuteUITests: XCTestCase {
         XCTAssertFalse(group.exists)
     }
 
+    /// The page for videos, and making all of them smaller at once.
     func test8SeveralVideos() {
-        app.tabBars.buttons["Albums"].tap()
-        XCTAssertTrue(app.buttons["category-videos"].waitForExistence(timeout: 10), app.debugDescription)
-        app.buttons["category-videos"].tap()
-        XCTAssertTrue(app.cells["gridItem"].firstMatch.waitForExistence(timeout: 10), app.debugDescription)
+        openVideos()
+        let total = app.descendants(matching: .any)["videoTotal"].firstMatch
+        XCTAssertTrue(total.waitForExistence(timeout: 20), app.debugDescription)
+        XCTAssertTrue(app.buttons["selectLots"].waitForExistence(timeout: 20), app.debugDescription)
+        XCTAssertTrue(total.label.contains("could be saved"), total.label)
+        snapshot("17-videos", after: 3)
+        // Most to save comes first.
+        let first = app.cells["gridItem"].firstMatch
+        XCTAssertTrue((first.value as? String ?? "").contains("to save"), app.debugDescription)
+        app.buttons["filter-compact"].tap()
+        snapshot("17-videos-compact")
+        app.buttons["selectLots"].tap()
+        XCTAssertTrue(app.buttons["shrinkSelected"].waitForExistence(timeout: 10), app.debugDescription)
+        snapshot("17-videos-selected")
+        app.buttons["Done"].firstMatch.tap()
+
         app.buttons["select"].tap()
         app.buttons["selectAll"].tap()
-        app.buttons["selectionMore"].tap()
-        let smaller = app.buttons.matching(NSPredicate(format: "label ENDSWITH 'Videos Smaller'")).firstMatch
-        XCTAssertTrue(smaller.waitForExistence(timeout: 10), app.debugDescription)
-        smaller.tap()
-        XCTAssertTrue(app.buttons["shrink-balanced"].waitForExistence(timeout: 30), app.debugDescription)
-        XCTAssertFalse(app.buttons["shrink-strong"].exists, "It would be the same as balanced")
+        app.buttons["shrinkSelected"].tap()
+        XCTAssertTrue(app.buttons["shrink-smaller"].waitForExistence(timeout: 40), app.debugDescription)
+        XCTAssertTrue(app.buttons["shrink-best"].exists)
+        XCTAssertFalse(app.buttons["shrink-hd"].exists, "Only for single videos")
         snapshot("16-several")
-        app.buttons["shrink-balanced"].tap()
+        app.buttons["shrink-best"].tap()
         XCTAssertTrue(shrinks.waitForExistence(timeout: 10), app.debugDescription)
-        let finished = expectation(for: NSPredicate(format: "value == 'Finished'"), evaluatedWith: shrinks)
-        wait(for: [finished], timeout: 120)
-        XCTAssertGreaterThanOrEqual(number(in: chuteButton.label), 1)
+        sleep(1)
+        shrinks.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["shrinkOverview"].firstMatch.waitForExistence(timeout: 10), app.debugDescription)
+        snapshot("16-several-working", after: 3)
+        app.buttons["closeShrinks"].tap()
+        sleep(1)
+        waitForShrinks("Finished")
         XCTAssertEqual(app.buttons["select"].label, "Select", "Selecting ends once the work starts")
         snapshot("16-several-done")
+        shrinks.tap()
+        sleep(1)
+        snapshot("16-several-list")
+        let over = ["shrinkDone", "shrinkLeft"].map { app.descendants(matching: .any).matching(identifier: $0).count }
+        XCTAssertGreaterThanOrEqual(over[0] + over[1], 2, app.debugDescription)
+        XCTAssertEqual(number(in: chuteButton.label), over[0], "Only originals with a copy are in the trash")
+        app.buttons["closeShrinks"].tap()
+    }
+
+    /// Stopping keeps everything as it was.
+    func test8StoppingAll() {
+        openVideos()
+        XCTAssertTrue(app.buttons["selectLots"].waitForExistence(timeout: 20), app.debugDescription)
+        app.buttons["select"].tap()
+        app.buttons["selectAll"].tap()
+        app.buttons["shrinkSelected"].tap()
+        XCTAssertTrue(app.buttons["shrink-smaller"].waitForExistence(timeout: 40), app.debugDescription)
+        app.buttons["shrink-smaller"].tap()
+        XCTAssertTrue(shrinks.waitForExistence(timeout: 10), app.debugDescription)
+        sleep(1)
+        shrinks.tap()
+        XCTAssertTrue(app.buttons["stopShrinks"].waitForExistence(timeout: 10), app.debugDescription)
+        app.buttons["stopShrinks"].tap()
+        XCTAssertTrue(app.buttons["confirmStop"].firstMatch.waitForExistence(timeout: 10), app.debugDescription)
+        snapshot("16-stop")
+        app.buttons["confirmStop"].firstMatch.tap()
+        let stopped = expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: app.buttons["stopShrinks"])
+        wait(for: [stopped], timeout: 30)
+        snapshot("16-stopped")
+        app.buttons["closeShrinks"].tap()
+    }
+
+    /// iOS never hands over a video. Nothing may wait forever, and what went wrong can be tried again, also after a restart.
+    func test8SilentVideos() {
+        app.terminate()
+        app.launchArguments = ["-resetProgress", "-impatient", "-silentVideos", "99999"]
+        app.launch()
+        openVideos()
+        let clip = app.cells.matching(NSPredicate(format: "label BEGINSWITH 'Video, 0:03'")).firstMatch
+        XCTAssertTrue(clip.waitForExistence(timeout: 20), app.debugDescription)
+        clip.press(forDuration: 1.5)
+        XCTAssertTrue(app.buttons["Make Smaller"].waitForExistence(timeout: 10), app.debugDescription)
+        app.buttons["Make Smaller"].tap()
+        XCTAssertTrue(app.descendants(matching: .any)["shrinkNote"].firstMatch.waitForExistence(timeout: 40), app.debugDescription)
+        snapshot("18-silent")
+        app.buttons["closeShrink"].tap()
+        sleep(1)
+        app.buttons["select"].tap()
+        app.buttons["selectAll"].tap()
+        app.buttons["shrinkSelected"].tap()
+        XCTAssertTrue(app.buttons["shrink-smaller"].waitForExistence(timeout: 60), app.debugDescription)
+        app.buttons["shrink-smaller"].tap()
+        waitForShrinks("Not finished")
+        shrinks.tap()
+        let failed = app.descendants(matching: .any).matching(identifier: "shrinkFailed")
+        XCTAssertTrue(failed.firstMatch.waitForExistence(timeout: 10), app.debugDescription)
+        let count = failed.count
+        XCTAssertGreaterThanOrEqual(count, 2, "The next one goes on after the first one failed")
+        snapshot("18-silent-list")
+        app.terminate()
+
+        // Still there after a restart, and now iOS answers.
+        app.launchArguments = []
+        app.launch()
+        XCTAssertTrue(shrinks.waitForExistence(timeout: 30), app.debugDescription)
+        shrinks.tap()
+        XCTAssertTrue(failed.firstMatch.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertEqual(failed.count, count)
+        app.buttons["shrinkRemove"].firstMatch.tap()
+        sleep(1)
+        XCTAssertEqual(failed.count, count - 1)
+        app.buttons["shrinkRetry"].firstMatch.tap()
+        app.buttons["closeShrinks"].tap()
+        sleep(1)
+        waitForShrinks(count == 2 ? "Finished" : "Not finished")
+        shrinks.tap()
+        snapshot("18-tried-again")
+        XCTAssertEqual(failed.count, count - 2)
+    }
+
+    /// iOS only ever sends a small preview of a photo. That could pass for a blurry one, so it has to be said.
+    func test8SilentPictures() {
+        app.terminate()
+        app.launchArguments = ["-resetProgress", "-impatient", "-silentPictures", "99999"]
+        app.launch()
+        openDeck("pick-All items")
+        let retry = app.buttons["Couldn't load. Try again"].firstMatch
+        let note = NSPredicate(format: "value CONTAINS %@ OR label CONTAINS %@", "Couldn't load", "Couldn't load")
+        let told = app.descendants(matching: .any).matching(note).firstMatch
+        XCTAssertTrue(told.waitForExistence(timeout: 20) || retry.exists, app.debugDescription)
+        snapshot("18-preview-only")
+    }
+
+    /// The iPhone is full. The work waits, says why, and goes on by itself once the trash was emptied.
+    func test9FullPhone() {
+        app.terminate()
+        app.launchArguments = ["-resetProgress", "-impatient", "-full"]
+        app.launch()
+        openDeck("pick-All items")
+        app.buttons["queue"].tap()
+        expect(2, chute: 1)
+        app.buttons["closeDeck"].tap()
+        openVideos()
+        XCTAssertTrue(app.buttons["selectLots"].waitForExistence(timeout: 20), app.debugDescription)
+        app.buttons["selectLots"].tap()
+        app.buttons["shrinkSelected"].tap()
+        XCTAssertTrue(app.buttons["shrink-smaller"].waitForExistence(timeout: 40), app.debugDescription)
+        snapshot("19-full-choices")
+        app.buttons["shrink-smaller"].tap()
+        XCTAssertTrue(shrinks.waitForExistence(timeout: 10), app.debugDescription)
+        sleep(3)
+        snapshot("19-full-message")
+        shrinks.tap()
+        let hint = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Your iPhone is full'")).firstMatch
+        XCTAssertTrue(hint.waitForExistence(timeout: 20), app.debugDescription)
+        snapshot("19-full")
+        app.buttons["closeShrinks"].tap()
+        sleep(1)
+        XCTAssertEqual(number(in: chuteButton.label), 1, "Nothing was changed yet")
+        chuteButton.tap()
+        XCTAssertTrue(app.buttons["emptyChute"].waitForExistence(timeout: 10), app.debugDescription)
+        app.buttons["emptyChute"].tap()
+        tapSystemButton(["Delete"])
+        XCTAssertTrue(app.staticTexts["The trash is empty"].waitForExistence(timeout: 20), app.debugDescription)
+        app.navigationBars["Trash"].buttons["Close"].tap()
+        sleep(1)
+        waitForShrinks("Finished")
+        snapshot("19-went-on")
     }
 
     /// One kind of item of a month, from the grid to the end.
@@ -976,6 +1172,21 @@ final class PhotoChuteUITests: XCTestCase {
     }
 
     // MARK: Helpers
+
+    private func openVideos() {
+        openPick("pick-Videos")
+        XCTAssertTrue(app.cells["gridItem"].firstMatch.waitForExistence(timeout: 30), app.debugDescription)
+    }
+
+    private func waitForShrinks(_ value: String, line: UInt = #line) {
+        let deadline = Date().addingTimeInterval(240)
+        while Date() < deadline {
+            if shrinks.exists, shrinks.value as? String == value { return }
+            usleep(500_000)
+        }
+        snapshot("stuck")
+        XCTFail("Not \(value) but \(String(describing: shrinks.value)): \(app.debugDescription)", line: line)
+    }
 
     /// Date, time, name, length and place from the info sheet of the item on screen.
     private func details(_ names: [String]) -> [String] {

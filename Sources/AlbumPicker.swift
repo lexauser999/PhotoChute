@@ -96,7 +96,7 @@ struct AlbumPicker: View {
                 onChange(isIn ? "Added to \(album.title)" : "Taken out of \(album.title)")
             } catch {
                 if isIn { chosen?.remove(album.id) } else { chosen?.insert(album.id) }
-                Presenter.alert("The album couldn't be changed. \(error.localizedDescription)")
+                Presenter.alert("The album couldn't be changed. \(plainText(error))")
             }
         }
     }
@@ -117,7 +117,7 @@ struct AlbumPicker: View {
                 onChange("Added to \(title)")
                 dismiss()
             } catch {
-                Presenter.alert("The album couldn't be made. \(error.localizedDescription)")
+                Presenter.alert("The album couldn't be made. \(plainText(error))")
             }
         }
     }

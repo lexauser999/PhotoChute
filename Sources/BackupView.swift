@@ -37,12 +37,12 @@ struct BackupCard: View {
             file = nil
             switch result {
             case .success: lastBackup = Date().timeIntervalSince1970
-            case .failure(let error): Presenter.alert("The backup couldn't be saved. \(error.localizedDescription)")
+            case .failure(let error): Presenter.alert("The backup couldn't be saved. \(plainText(error))")
             }
         }
         .fileImporter(isPresented: $isOpening, allowedContentTypes: [.json]) { result in
-            guard case .success(let url) = result else { return }
             run {
+                let url = try result.get()
                 let data = try await Task.detached {
                     // Files outside the app are locked until asked for.
                     let isOpen = url.startAccessingSecurityScopedResource()
@@ -64,7 +64,7 @@ struct BackupCard: View {
             } catch is DecodingError {
                 Presenter.alert("This file isn't a backup from PhotoChute.")
             } catch {
-                Presenter.alert("That didn't work. \(error.localizedDescription)")
+                Presenter.alert("The backup couldn't be opened. \(plainText(error))")
             }
             isBusy = false
         }

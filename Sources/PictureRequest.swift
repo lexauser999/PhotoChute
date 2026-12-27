@@ -6,7 +6,7 @@ import UIKit
 final class PictureRequest: @unchecked Sendable {
     typealias Answer = (_ image: UIImage?, _ info: [AnyHashable: Any]) -> Void
 
-    /// In the info of the last answer, if iOS gave none. The picture can still arrive after it.
+    /// In the info of the last answer, if iOS gave none, or only a small picture. The full one can still arrive after it.
     static let isSilentKey = "PhotoChuteSilent"
     /// How long to wait after each time it was asked, in seconds.
     private static let waits: [Double] = [8, 12, 20]
@@ -20,8 +20,11 @@ final class PictureRequest: @unchecked Sendable {
     private let answer: Answer
     private let lock = NSLock()
     private var ids: [PHImageRequestID] = []
+    /// Said that there is no picture, or gave the full one. A small one only means that more is to come.
     private var hasAnswer = false
     private var isOver = false
+    /// Loading from iCloud goes on, so it only takes long.
+    private var isArriving = false
 
     /// The answers come on the main thread, often a small picture first. Nothing comes after `cancel` or the full picture.
     init(
@@ -31,9 +34,16 @@ final class PictureRequest: @unchecked Sendable {
         self.asset = asset
         self.size = size
         self.mode = mode
-        self.options = options
+        // The cache for tiles finds its pictures by their options, so those stay as they are.
+        self.options = manager is PHCachingImageManager ? options : options.copy() as? PHImageRequestOptions ?? options
         self.manager = manager
         self.answer = answer
+        if self.options !== options {
+            self.options.progressHandler = { [weak self] _, _, _, _ in
+                guard let self else { return }
+                self.lock.withLock { self.isArriving = true }
+            }
+        }
     }
 
     func start() { ask(0) }
@@ -49,8 +59,11 @@ final class PictureRequest: @unchecked Sendable {
 
     private func ask(_ round: Int) {
         guard !lock.withLock({ isOver }) else { return }
+        let isSilent = Patience.isSilent(.pictures)
         // The answer can come before this returns.
         let id = manager.requestImage(for: asset, targetSize: size, contentMode: mode, options: options) { image, info in
+            // Only ever true in a test.
+            if isSilent, info?[PHImageResultIsDegradedKey] as? Bool != true { return }
             self.receive(image, info ?? [:])
         }
         let isLate: Bool = lock.withLock {
@@ -58,12 +71,19 @@ final class PictureRequest: @unchecked Sendable {
             return isOver
         }
         guard !isLate else { return manager.cancelImageRequest(id) }
-        Self.queue.asyncAfter(deadline: .now() + Self.waits[round]) { self.check(round) }
+        Self.queue.asyncAfter(deadline: .now() + Self.waits[round] * Patience.scale) { self.check(round) }
     }
 
     /// Asked again without cancelling the first time, which may only be slow.
     private func check(_ round: Int) {
-        guard !lock.withLock({ isOver || hasAnswer }) else { return }
+        let isArriving: Bool? = lock.withLock {
+            defer { self.isArriving = false }
+            return isOver || hasAnswer ? nil : self.isArriving
+        }
+        guard let isArriving else { return }
+        if isArriving {
+            return Self.queue.asyncAfter(deadline: .now() + Self.waits[round] * Patience.scale) { self.check(round) }
+        }
         if round + 1 < Self.waits.count { return ask(round + 1) }
         DispatchQueue.main.async {
             guard !self.lock.withLock({ self.isOver || self.hasAnswer }) else { return }
@@ -77,7 +97,7 @@ final class PictureRequest: @unchecked Sendable {
         var others: [PHImageRequestID] = []
         let isWanted: Bool = lock.withLock {
             guard !isOver else { return false }
-            hasAnswer = true
+            if !isDraft { hasAnswer = true }
             if image != nil, !isDraft {
                 isOver = true
                 others = ids.count > 1 ? ids : []
