@@ -304,7 +304,7 @@ final class ShrinkQueue: ObservableObject {
         try Task.checkCancellation()
         let loaded = try await source(movie, of: asset)
         defer { if let file = loaded.temporary { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) } }
-        let (movie, facts) = (loaded.movie, loaded.facts)
+        let facts = loaded.facts
         guard let plan = ShrinkPlan.plan(level, for: facts) else { throw VideoShrinker.Failure.notSmaller }
         let name = await Task.detached { VideoLibrary.name(of: asset) }.value
         guard let type = VideoLibrary.type(of: name) else { throw Problem.unknownType }
@@ -313,7 +313,7 @@ final class ShrinkQueue: ObservableObject {
         defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
         set(.working(0), for: job.id)
         try await VideoShrinker.shrink(
-            movie, facts: facts, plan: plan, to: file, type: type, date: asset.creationDate
+            loaded.movie, facts: facts, plan: plan, to: file, type: type, date: asset.creationDate
         ) { value in
             DispatchQueue.main.async { [weak self] in
                 if let self, case .working = self.jobs.first(where: { $0.id == job.id })?.phase { self.set(.working(value), for: job.id) }

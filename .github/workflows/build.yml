@@ -124,7 +124,9 @@ jobs:
           - group: media
             tests: test4AlbumsAndMedia test5LivePhoto test9EmptyingTheChute
           - group: new
-            tests: test8SimilarPhotos test8Albums test8LargeText test8SeveralVideos
+            tests: test8Albums test8LargeText test8SeveralVideos
+          - group: similar
+            tests: test8SimilarPhotos
           - group: care
             tests: test8Backup test8EndOfSignature
           # The oldest iOS the app runs on. Only the older machines still have a simulator for it.
@@ -163,11 +165,21 @@ jobs:
           xcrun simctl addmedia "$UDID" UITests/Media/photo-* UITests/Media/video-*
           xcrun simctl addmedia "$UDID" build/live/IMG_0100.JPG build/live/IMG_0100.MOV
           ONLY=()
+          if [ "${{ matrix.group }}" = similar ]; then
+            mkdir -p build/samples
+            (while sleep 35; do P=$(pgrep -x PhotoChute | tail -1); test -n "$P" && sample "$P" 1 -mayDie -file "build/samples/$(date +%s).txt" >/dev/null 2>&1; done) &
+          fi
           for t in ${{ matrix.tests }}; do ONLY+=("-only-testing:PhotoChuteUITests/PhotoChuteUITests/$t"); done
           xcodebuild test-without-building "${ONLY[@]}" \
             -xctestrun build/sim/Build/Products/*.xctestrun \
             -destination "id=$UDID" \
             -resultBundlePath build/ui.xcresult
+
+      - name: Where the app was
+        if: failure() && matrix.group == 'similar'
+        run: |
+          for f in $(ls build/samples/*.txt | tail -2 | head -1); do grep -vE "^ *\+? *[0-9]+ (start|_pthread|thread_start)" "$f" | head -260; done
+          xcrun simctl spawn "$UDID" log show --last 6m --style compact --predicate 'process == "PhotoChute" AND messageType >= 16' | tail -50 | cut -c1-300
 
       - name: Export screenshots
         if: always()
