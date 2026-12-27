@@ -531,6 +531,8 @@ final class GridCell: UICollectionViewCell {
     private let shade = CAGradientLayer()
     private let duration = UILabel()
     private let badge = UILabel()
+    /// Behind the badge, which has to be readable on any picture.
+    private let pill = UIView()
     private let heart = UIImageView(image: UIImage(systemName: "heart.fill"))
     private let queued = UIImageView(image: UIImage(systemName: "trash.fill"))
     private let check = UIImageView()
@@ -554,13 +556,15 @@ final class GridCell: UICollectionViewCell {
         badge.font = .monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
         badge.adjustsFontSizeToFitWidth = true
         badge.minimumScaleFactor = 0.7
+        pill.backgroundColor = UIColor(white: 0, alpha: 0.72)
+        pill.layer.cornerRadius = 9
         heart.tintColor = .white
         queued.tintColor = .white
         queued.backgroundColor = UIColor(Color.deletion)
         queued.contentMode = .center
         queued.preferredSymbolConfiguration = UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
         queued.clipsToBounds = true
-        for view in [duration, badge, heart, queued, check] { contentView.addSubview(view) }
+        for view in [duration, pill, badge, heart, queued, check] { contentView.addSubview(view) }
         isAccessibilityElement = true
         accessibilityIdentifier = "gridItem"
     }
@@ -573,11 +577,11 @@ final class GridCell: UICollectionViewCell {
         imageView.frame = contentView.bounds
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        let height: CGFloat = badge.text == nil ? 32 : 54
-        shade.frame = CGRect(x: 0, y: size.height - height, width: size.width, height: height)
+        shade.frame = CGRect(x: 0, y: size.height - 32, width: size.width, height: 32)
         CATransaction.commit()
         duration.frame = CGRect(x: 24, y: size.height - 22, width: size.width - 30, height: 18)
-        badge.frame = CGRect(x: 6, y: size.height - 38, width: size.width - 12, height: 16)
+        pill.frame = CGRect(x: 4, y: size.height - 42, width: min(badge.intrinsicContentSize.width + 12, size.width - 8), height: 18)
+        badge.frame = pill.frame.insetBy(dx: 6, dy: 0)
         heart.frame = CGRect(x: 6, y: size.height - 20, width: 15, height: 14)
         queued.frame = CGRect(x: size.width - 30, y: 6, width: 24, height: 24)
         queued.layer.cornerRadius = 12
@@ -607,11 +611,12 @@ final class GridCell: UICollectionViewCell {
         if badge.text != text { setNeedsLayout() }
         badge.text = text
         badge.textColor = isMade ? UIColor(Color.kept) : .white
+        pill.isHidden = text == nil
         heart.isHidden = !isFavourite
         // Beside the circle for selecting, small tiles only have room for the dimming.
         queued.isHidden = !isQueued || !hasRoom
         imageView.alpha = isQueued ? 0.45 : 1
-        shade.isHidden = duration.text == nil && badge.text == nil && heart.isHidden
+        shade.isHidden = duration.text == nil && heart.isHidden
         accessibilityValue = [about, isFavourite ? "favourite" : nil, isQueued ? "in the trash" : nil]
             .compactMap { $0 }.joined(separator: ", ")
     }

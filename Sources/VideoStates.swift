@@ -114,8 +114,10 @@ struct VideoStateButton: View {
                     .background(.black.opacity(0.6), in: Capsule())
                     .frame(minHeight: 44).contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .disabled(state.canSave == nil || model.isQueued(item.id))
+                .buttonStyle(CardButtonStyle())
+                // Not disabled, because that would make it hard to read.
+                .allowsHitTesting(state.canSave != nil && !model.isQueued(item.id))
+                .accessibilityRemoveTraits(state.canSave == nil ? .isButton : [])
                 .accessibilityIdentifier("videoState")
             }
         }

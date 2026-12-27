@@ -476,7 +476,10 @@ final class PhotoChuteUITests: XCTestCase {
         snapshot("13-smoothness")
         app.alerts.buttons.firstMatch.tap()
         let bySize = app.buttons["allBySize"]
-        for _ in 0..<6 where !(bySize.exists && bySize.isHittable) { app.swipeDown(velocity: .slow) }
+        // Clear of the bars, because a tap on the clock scrolls to the top.
+        for _ in 0..<10 where !(bySize.exists && bySize.frame.minY > 140 && bySize.frame.maxY < app.frame.height * 0.85) {
+            app.swipeDown(velocity: .slow)
+        }
         bySize.tap()
         XCTAssertTrue(app.cells["gridItem"].firstMatch.waitForExistence(timeout: 10), app.debugDescription)
         snapshot("13-by-size")
@@ -491,6 +494,13 @@ final class PhotoChuteUITests: XCTestCase {
     }
 
     func test7MakingAVideoSmaller() {
+        // Captions, keywords and stars can only be written since iOS 27.
+        let hasNotes = ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27
+        app.terminate()
+        app.launchArguments = ["-resetProgress", "-writeNotes"]
+        app.launch()
+        XCTAssertTrue(app.buttons["recents"].waitForExistence(timeout: 30), app.debugDescription)
+        sleep(2)
         app.tabBars.buttons["Albums"].tap()
         XCTAssertTrue(app.buttons["category-videos"].waitForExistence(timeout: 10), app.debugDescription)
         app.buttons["category-videos"].tap()
@@ -509,7 +519,8 @@ final class PhotoChuteUITests: XCTestCase {
         app.buttons["All"].firstMatch.tap()
         clips.firstMatch.tap()
         XCTAssertTrue(photo.waitForExistence(timeout: 10))
-        let before = details()
+        let names = ["Date", "Time", "Name", "Length", "Place"] + (hasNotes ? ["Caption", "Keywords", "Stars"] : [])
+        let before = details(names)
         XCTAssertTrue(before.contains { $0.uppercased().hasSuffix(".MOV") }, "\(before)")
 
         app.buttons["more"].tap()
@@ -564,7 +575,7 @@ final class PhotoChuteUITests: XCTestCase {
         made.tap()
         XCTAssertTrue(photo.waitForExistence(timeout: 10))
         photo.tap()
-        let told = app.buttons["videoState"]
+        let told = app.descendants(matching: .any)["videoState"].firstMatch
         XCTAssertTrue(told.waitForExistence(timeout: 20), app.debugDescription)
         XCTAssertTrue(told.label.contains("Made smaller, was"), told.label)
         snapshot("16-state-large")
@@ -577,7 +588,7 @@ final class PhotoChuteUITests: XCTestCase {
             XCTAssertTrue(photo.waitForExistence(timeout: 10))
             sleep(1)
             if !app.buttons["inTrash"].exists {
-                XCTAssertEqual(details(), before)
+                XCTAssertEqual(details(names), before)
                 snapshot("16-smaller")
                 return
             }
@@ -701,13 +712,13 @@ final class PhotoChuteUITests: XCTestCase {
         openInsights("backupSave")
         snapshot("21-backup")
         app.buttons["backupSave"].tap()
-        let save = app.buttons.matching(NSPredicate(format: "label IN {'Save', 'Move', 'Export'}")).firstMatch
-        XCTAssertTrue(save.waitForExistence(timeout: 30), app.debugDescription)
+        let save = inFiles(within: 20) { $0.buttons.matching(NSPredicate(format: "label IN {'Save', 'Move', 'Export'}")).firstMatch }
         snapshot("21-backup-files", after: 2)
-        save.tap()
+        // Where it is, if it can only be seen and not be found.
+        if let save { save.tap() } else { app.coordinate(withNormalizedOffset: CGVector(dx: 0.89, dy: 0.11)).tap() }
         // A run before this one can have left the same name.
-        let replace = app.buttons["Replace"]
-        if replace.waitForExistence(timeout: 3) { replace.tap() }
+        inFiles(within: 3) { $0.buttons["Replace"] }?.tap()
+        snapshot("21-backup-done", after: 2)
         XCTAssertTrue(app.staticTexts["lastBackup"].waitForExistence(timeout: 20), app.debugDescription)
 
         app.terminate()
@@ -716,20 +727,21 @@ final class PhotoChuteUITests: XCTestCase {
         XCTAssertLessThan(number(in: chuteButton.label), 1, "Everything is forgotten")
         openInsights("backupRestore")
         app.buttons["backupRestore"].tap()
-        let file = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'PhotoChute 20'")).firstMatch
-        if !file.waitForExistence(timeout: 20) {
-            // The picker can open somewhere else than where the file went.
-            let places = ["On My iPhone", "Recents"].map { app.descendants(matching: .any)[$0].firstMatch }
-            for place in [app.buttons["Browse"]] + places where !file.exists && place.exists && place.isHittable {
-                place.tap()
-                sleep(2)
+        func file(within seconds: TimeInterval) -> XCUIElement? {
+            inFiles(within: seconds) {
+                $0.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'PhotoChute 20'")).firstMatch
             }
         }
+        var found = file(within: 20)
+        // The picker can open somewhere else than where the file went.
+        for place in ["Browse", "On My iPhone", "Recents"] where found == nil {
+            inFiles(within: 1) { $0.descendants(matching: .any)[place].firstMatch }?.tap()
+            found = file(within: 3)
+        }
         snapshot("21-restore-files", after: 1)
-        XCTAssertTrue(file.waitForExistence(timeout: 10), app.debugDescription)
-        file.tap()
-        let open = app.buttons["Open"]
-        if !app.alerts.firstMatch.waitForExistence(timeout: 5), open.exists { open.tap() }
+        guard let found else { return XCTFail("The file can't be found. \(files.map(\.debugDescription))") }
+        found.tap()
+        if !app.alerts.firstMatch.waitForExistence(timeout: 5) { inFiles(within: 1) { $0.buttons["Open"] }?.tap() }
         XCTAssertTrue(app.alerts.firstMatch.waitForExistence(timeout: 20), app.debugDescription)
         let text = app.alerts.staticTexts.allElementsBoundByIndex.map(\.label).joined(separator: " ")
         XCTAssertTrue(text.contains("1 item kept and 1 item in the trash"), text)
@@ -755,6 +767,24 @@ final class PhotoChuteUITests: XCTestCase {
         let isOn = expectation(for: NSPredicate(format: "value == '1'"), evaluatedWith: toggle)
         wait(for: [isOn], timeout: 20)
         snapshot("22-reminding")
+    }
+
+    /// The window that iOS shows for choosing a file runs in an app of its own.
+    private var files: [XCUIApplication] {
+        ["com.apple.DocumentManagerUICore.Service", "com.apple.DocumentsApp"].map { XCUIApplication(bundleIdentifier: $0) }
+            .filter { $0.state == .runningForeground || $0.state == .runningBackground }
+    }
+
+    private func inFiles(within seconds: TimeInterval, _ find: (XCUIApplication) -> XCUIElement) -> XCUIElement? {
+        let end = Date().addingTimeInterval(seconds)
+        repeat {
+            for place in [app] + files {
+                let element = find(place)
+                if element.exists { return element }
+            }
+            usleep(500_000)
+        } while Date() < end
+        return nil
     }
 
     /// Scrolls until something is clear of the bars.
@@ -913,7 +943,7 @@ final class PhotoChuteUITests: XCTestCase {
     // MARK: Helpers
 
     /// Date, time, name, length and place from the info sheet of the item on screen.
-    private func details() -> [String] {
+    private func details(_ names: [String]) -> [String] {
         app.buttons["more"].tap()
         XCTAssertTrue(app.buttons["Info"].waitForExistence(timeout: 10))
         app.buttons["Info"].tap()
@@ -923,7 +953,7 @@ final class PhotoChuteUITests: XCTestCase {
             .press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.05)))
         sleep(2)
         snapshot("16-info")
-        let found = ["Date", "Time", "Name", "Length", "Place"].map { name -> String in
+        let found = names.map { name -> String in
             let row = app.descendants(matching: .any)
                 .matching(NSPredicate(format: "label BEGINSWITH[c] %@", name)).firstMatch
             return row.exists ? row.label : "No \(name)"

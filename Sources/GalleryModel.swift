@@ -688,6 +688,14 @@ final class GalleryModel: NSObject, ObservableObject {
         if !hasTidied, !isLimited, !loaded.items.isEmpty {
             hasTidied = true
             Task { await tidy() }
+            #if DEBUG
+            // Something for the UI tests to find again on a smaller copy.
+            if CommandLine.arguments.contains("-writeNotes") {
+                for item in loaded.items where item.info.kind == .video && Int(item.info.duration.rounded()) == 3 {
+                    Task { await VideoLibrary.write(.init(caption: "Test clip", keywords: ["colours"], stars: 4), to: item.id) }
+                }
+            }
+            #endif
         }
         chute = state.chute.compactMap { item($0) }
         deck?.keepOnly({ item($0) != nil }, isSkipped: isSkipped)
@@ -906,7 +914,7 @@ final class GalleryModel: NSObject, ObservableObject {
 
     func makeBackup() async throws -> Data {
         let state = self.state
-        let marks = Dictionary(state.known.compactMap { id in item(id).flatMap { item in Self.mark(item.asset).map { (id, $0) } } },
+        let marks = Dictionary(Backup.ids(in: state).compactMap { id in item(id).flatMap { item in Self.mark(item.asset).map { (id, $0) } } },
                                uniquingKeysWith: { first, _ in first })
         return try await Task.detached { try Backup(state) { marks[$0] }.data }.value
     }

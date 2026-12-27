@@ -92,7 +92,7 @@ From top to bottom: close button, title with position, trash button; date line w
 | D8 | Date, time and facts | Above the card: "Dec 14, 2026 at 4:20 PM", and below it small labels: file size, and *In trash*, *Made smaller*, *Has a smaller copy*, *Live*, *Burst · 14*, *Screenshot*, *Screen recording* or *Panorama* when that applies. Four can be tapped: a video's size opens the compression choices, *Live* offers to keep only the photo, *Burst* opens its frames, and *In trash* takes the item out again |
 | D9 | Favourite, album | On the date line. The album button adds the item to your own albums, takes it out again, or makes a new album. Albums used last come first |
 | D9a | ··· menu | **Share**, **Info**, and where they apply **Make Smaller** (videos), **Keep Only the Photo** (Live Photos) and **Choose Frames** (bursts). Below that, for the whole set: Continue, Show the month, Reverse Order, Skip Kept Items. Undo still works after those. **Start Over** is red, in a part of its own, and first asks, saying how many items would be forgotten. It can be undone |
-| D9c | Info | Date, time, file name, dimensions, size and a map of the place. For videos also length and **frame rate**, such as "60 fps" or "240 fps, slow motion", and whether it was made smaller or could be |
+| D9c | Info | Date, time, file name, dimensions, size and a map of the place. For videos also length and **frame rate**, such as "60 fps" or "240 fps, slow motion", and whether it was made smaller or could be. On iOS 27 also caption, keywords and stars, if there are any |
 | D9b | From a grid | Tapping an item in any grid opens it here, in the order of that grid. After closing, the grid shows the place you ended on |
 | D10 | Full screen | Tap the card for the large view (section 6). A video carries on where it was, with the same sound setting. On closing, the deck continues from the last item looked at. **Paging past something there doesn't count as reviewed** |
 | D11 | Videos | Play automatically without sound, and repeat. The next video is prepared ahead, so it starts at once. If autoplay is switched off in iOS, a tap starts them. Play/pause, position slider, sound button |
@@ -296,9 +296,9 @@ The app sends nothing to any server of its own. iOS itself may fetch originals f
 
 **Testing**
 
-- Automatic tests run on every change to the code: 51 checks of the logic (including a damaged save file, 50,000 made-up items, random mixtures of swiping and undo, and videos whose details must survive), and 12 walks through the real app: swiping, looking back, undo, starting over, jumping, turning, zooming, making a video smaller, similar photos, albums, Live Photos, sharing, insights, large text and real deletion.
-- They use an iPhone simulator on iOS 26 with 20 items. Swiping, albums and media also run on iOS 18, the oldest version supported.
-- **Not tested automatically:** iOS 27, copying captions, keywords and stars (new in iOS 27), very large libraries, iCloud-only items, battery use, heat, bursts, real spatial sound, closing the app at the very moment a copy is saved, how good the choice of the best photo is on real pictures, and how a swipe feels in the hand.
+- Automatic tests run on every change to the code: 62 checks of the logic (including a damaged save file, a backup from another iPhone, 50,000 made-up items, random mixtures of swiping and undo, and videos whose details must survive), and 15 walks through the real app: swiping, looking back, undo, starting over, continuing with what's left, filters, jumping, turning, zooming, making a video smaller, similar photos, albums, Live Photos, sharing, insights, the backup, the reminder before the 7 days end, large text and real deletion.
+- They use an iPhone simulator on iOS 27 with 20 items. The large view, compression and similar photos also run on iOS 26, and swiping, albums and media on iOS 18, the oldest version supported.
+- **Not tested automatically:** real cinematic videos, compressing with the app closed, the reminder arriving on a real iPhone, very large libraries, iCloud-only items, battery use, heat, bursts, real spatial sound, closing the app at the very moment a copy is saved, how good the choice of the best photo is on real pictures, and how a swipe feels in the hand.
 
 ---
 

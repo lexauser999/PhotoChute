@@ -277,9 +277,13 @@ struct InsightsView: View {
     /// Few enough that they don't overlap.
     private func labels(_ all: [String]) -> some AxisContent {
         let step = max(1, Int((Double(all.count) / 7).rounded(.up)))
-        return AxisMarks(values: stride(from: step / 2, to: all.count, by: step).map { all[$0] }) { value in
-            // At its natural width, since the last label would otherwise be cut off.
-            AxisValueLabel { Text(value.as(String.self) ?? "").fixedSize() }.foregroundStyle(Color.subdued)
+        let shown = stride(from: step / 2, to: all.count, by: step).map { all[$0] }
+        return AxisMarks(values: shown) { value in
+            // iOS 27 goes through every year, whatever it was asked for.
+            if let year = value.as(String.self), shown.contains(year) {
+                // At its natural width, since the last label would otherwise be cut off.
+                AxisValueLabel { Text(year).fixedSize() }.foregroundStyle(Color.subdued)
+            }
         }
     }
 
@@ -402,7 +406,6 @@ struct InsightsView: View {
                     .tint(.kept)
                     .accessibilityIdentifier("remindToggle")
             }
-            .accessibilityIdentifier("signatureCard")
         }
     }
 

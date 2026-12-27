@@ -243,11 +243,11 @@ struct ShrinkView: View {
     }
 
     private static func usualNotes(_ model: GalleryModel, count: Int) -> [String] {
-        var kept = "Date, time, place, file name, file type and favourite stay the same."
-        if VideoLibrary.canCopyNotes { kept += " Captions, keywords and stars are copied too." }
+        let kept = ["Date", "time", "place", "file name", "file type", "favourite"]
+            + (VideoLibrary.canCopyNotes ? ["caption", "keywords", "stars"] : []) + (model.isLimited ? [] : ["albums"])
         return [
-            "You can keep using PhotoChute while it works. " + kept
-                + (model.isLimited ? " Albums can only be kept with access to all photos." : " So do albums."),
+            "You can keep using PhotoChute while it works. \(kept.dropLast().joined(separator: ", ")) and \(kept.last ?? "") stay the same."
+                + (model.isLimited ? " Albums can only be kept with access to all photos." : ""),
             count == 1
                 ? "The original then moves to the trash by itself. Both take up space until you empty it."
                 : "The originals then move to the trash by themselves. Both take up space until you empty it.",

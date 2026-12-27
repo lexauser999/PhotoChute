@@ -19,8 +19,13 @@ struct Backup: Codable {
         self.created = created
         self.state = state
         kept = Dictionary(uniqueKeysWithValues: state.reviewed.map { ($0, mark($0) ?? "") })
-        let rest = state.known.union(state.notSimilar.joined()).union(state.pickedFrames.values.joined()).subtracting(state.reviewed)
+        let rest = Self.ids(in: state).subtracting(state.reviewed)
         others = Dictionary(uniqueKeysWithValues: rest.map { ($0, mark($0) ?? "") })
+    }
+
+    /// Everything that a state mentions.
+    static func ids(in state: ReviewState) -> Set<String> {
+        state.known.union(state.reviewed).union(state.notSimilar.joined()).union(state.pickedFrames.values.joined())
     }
 
     var data: Data {

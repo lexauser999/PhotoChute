@@ -540,6 +540,7 @@ struct InfoView: View {
     @State private var name: String?
     @State private var bytes: Int64?
     @State private var frameRate: String?
+    @State private var notes = VideoLibrary.Notes()
     @Environment(\.dismiss) private var dismiss
 
     init(item: Item, model: GalleryModel) {
@@ -561,6 +562,9 @@ struct InfoView: View {
                         row("Frame rate", frameRate ?? "…")
                     }
                     if let bytes { row("Size", "About \(sizeText(bytes))") }
+                    if !notes.caption.isEmpty { row("Caption", notes.caption) }
+                    if !notes.keywords.isEmpty { row("Keywords", notes.keywords.joined(separator: ", ")) }
+                    if notes.stars > 0 { row("Stars", notes.stars.formatted()) }
                     if let state = videos.state(of: item) { row("Compression", state.text(for: item.asset)) }
                 }
                 .listRowBackground(Color.surface)
@@ -591,6 +595,7 @@ struct InfoView: View {
             bytes = await SizeIndex.shared.sizes(of: [asset])[item.id]
         }
         .task { await videos.look(at: [item]) }
+        .task { notes = await VideoLibrary.notes(of: item.id) }
         .task {
             guard item.info.kind == .video else { return }
             let rate = await VideoLibrary.frameRate(of: item.asset, allowDownload: true).flatMap(frameRateText)

@@ -278,27 +278,45 @@ enum VideoLibrary {
     /// don't know them yet, so everything is asked for by name, and only used if it is there.
     /// On its own and after the copy was saved, so that nothing here can harm the copy.
     static func copyNotes(from original: String, to copy: String) async {
+        let notes = await self.notes(of: original)
+        if !notes.isEmpty { await write(notes, to: copy) }
+    }
+
+    struct Notes: Equatable {
+        var caption = ""
+        var keywords: [String] = []
+        var stars = 0
+        var isEmpty: Bool { self == Notes() }
+    }
+
+    /// Empty before iOS 27.
+    static func notes(of id: String) async -> Notes {
         await Task.detached {
-            func asset(_ id: String) -> PHAsset? { PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject }
             func value(_ key: String, of object: NSObject) -> Any? {
                 object.responds(to: NSSelectorFromString(key)) ? object.value(forKey: key) : nil
             }
-            guard let old = asset(original), let new = asset(copy) else { return }
-            let details = value("extendedMetadata", of: old) as? NSObject
-            let caption = details.flatMap { value("caption", of: $0) as? String } ?? ""
-            let keywords = details.flatMap { value("keywords", of: $0) as? [String] } ?? []
-            let stars = (value("rating", of: old) as? NSNumber)?.intValue ?? 0
-            guard !caption.isEmpty || !keywords.isEmpty || stars != 0 else { return }
+            guard let asset = PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject else { return Notes() }
+            let details = value("extendedMetadata", of: asset) as? NSObject
+            return Notes(
+                caption: details.flatMap { value("caption", of: $0) as? String } ?? "",
+                keywords: details.flatMap { value("keywords", of: $0) as? [String] } ?? [],
+                stars: (value("rating", of: asset) as? NSNumber)?.intValue ?? 0)
+        }.value
+    }
+
+    static func write(_ notes: Notes, to id: String) async {
+        await Task.detached {
+            guard let asset = PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject else { return }
             try? await PHPhotoLibrary.shared().performChanges {
-                let request = PHAssetChangeRequest(for: new)
-                if !caption.isEmpty, request.responds(to: NSSelectorFromString("setCaption:")) {
-                    request.setValue(caption, forKey: "caption")
+                let request = PHAssetChangeRequest(for: asset)
+                if !notes.caption.isEmpty, request.responds(to: NSSelectorFromString("setCaption:")) {
+                    request.setValue(notes.caption, forKey: "caption")
                 }
-                if stars != 0, request.responds(to: NSSelectorFromString("setRating:")) {
-                    request.setValue(NSNumber(value: stars), forKey: "rating")
+                if notes.stars != 0, request.responds(to: NSSelectorFromString("setRating:")) {
+                    request.setValue(NSNumber(value: notes.stars), forKey: "rating")
                 }
                 let add = NSSelectorFromString("addKeyword:")
-                if request.responds(to: add) { for word in keywords { request.perform(add, with: word) } }
+                if request.responds(to: add) { for word in notes.keywords { request.perform(add, with: word) } }
             }
         }.value
     }

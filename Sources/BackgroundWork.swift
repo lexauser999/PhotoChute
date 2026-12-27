@@ -70,6 +70,8 @@ final class BackgroundWork {
     }
 
     func end(isDone: Bool = true) {
+        // Not started yet, so there is nothing left to start.
+        if isAsked, !isActive { BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.identifier) }
         isAsked = false
         guard isActive else { return }
         isActive = false
