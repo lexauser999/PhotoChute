@@ -2,7 +2,13 @@
 # The videos come from YouTube's public UGC dataset (media.withyoutube.com).
 name: Measure quality
 
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      settings:
+        description: Compare settings of the encoder instead, on five clips
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -15,15 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        clips:
-          - Sports_2160P-086d Vlog_2160P-4362 Vlog_1080P-010b
-          - Vlog_2160P-2953 Sports_2160P-349c Vlog_1080P-35cd
-          - Sports_2160P-324e Vlog_2160P-6f92 Sports_1080P-0640
-          - Vlog_2160P-408f Vlog_1080P-45c9 HowTo_1080P-0267
-          - Vlog_2160P-059c HowTo_1080P-13aa Sports_1080P-47e9
-          - Sports_2160P-1261 Sports_1080P-3a3b Vlog_1080P-4f26
-          - Vlog_2160P-09c9 Vlog_1080P-2394 HowTo_1080P-52bb
-          - Sports_2160P-2626 Sports_1080P-3db7 Sports_1080P-6571
+        clips: ${{ fromJSON(inputs.settings && '["Vlog_2160P-2953 Vlog_1080P-45c9", "Sports_2160P-2626 Vlog_1080P-2394", "Sports_2160P-324e Sports_1080P-3db7"]' || '["Sports_2160P-086d Vlog_2160P-4362 Vlog_1080P-010b", "Vlog_2160P-2953 Sports_2160P-349c Vlog_1080P-35cd", "Sports_2160P-324e Vlog_2160P-6f92 Sports_1080P-0640", "Vlog_2160P-408f Vlog_1080P-45c9 HowTo_1080P-0267", "Vlog_2160P-059c HowTo_1080P-13aa Sports_1080P-47e9", "Sports_2160P-1261 Sports_1080P-3a3b Vlog_1080P-4f26", "Vlog_2160P-09c9 Vlog_1080P-2394 HowTo_1080P-52bb", "Sports_2160P-2626 Sports_1080P-3db7 Sports_1080P-6571"]') }}
     steps:
       - uses: actions/checkout@v7
 
@@ -51,13 +49,15 @@ jobs:
           ls -la clips
 
       - name: Make copies
-        run: CLIPS="$PWD/clips" swift test -c release -Xswiftc -enable-testing --filter CalibrationTests | tee result.txt
+        env:
+          WHAT: ${{ inputs.settings && 'SETTINGS' || 'CLIPS' }}
+        run: env "$WHAT=$PWD/clips" swift test -c release -Xswiftc -enable-testing --filter CalibrationTests | tee result.txt
 
       - name: Compare them
         run: |
           # Three at a time, which is what the machine has room for.
           for clip in clips/clip-*.mov; do name=$(basename "$clip" .mov); echo "$name"; done | xargs -P 3 -I {} sh -c \
-            'python3 -I Tests/measure.py clips/{}.mov clips/copy_{}_*.mov clips/made_{}_*.mov > {}.jsonl'
+            'python3 -I Tests/measure.py clips/{}.mov $(ls clips/copy_{}_*.mov clips/made_{}_*.mov 2>/dev/null) > {}.jsonl'
           wc -l *.jsonl
 
       - uses: actions/upload-artifact@v7
@@ -67,3 +67,6 @@ jobs:
           path: |
             result.txt
             *.jsonl
+            clips/copy_clip-Vlog_2160P-2953_*_1.9.mov
+            clips/copy_clip-Vlog_2160P-2953_*_2.2.mov
+            clips/copy_clip-Vlog_2160P-2953_*_0.5.mov

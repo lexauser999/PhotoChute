@@ -1,4 +1,5 @@
 import AVFoundation
+import VideoToolbox
 import XCTest
 @testable import ReviewCore
 
@@ -226,5 +227,62 @@ final class CalibrationTests: XCTestCase {
                 }
             }
         }
+    }
+
+    /// What other settings of the encoder would bring.
+    func testOtherSettings() async throws {
+        guard let path = ProcessInfo.processInfo.environment["SETTINGS"] else { throw XCTSkip("Only when asked for") }
+        let folder = URL(fileURLWithPath: path)
+        let clips = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent.hasPrefix("clip-") }.sorted { $0.path < $1.path }
+        for clip in clips {
+            let name = clip.deletingPathExtension().lastPathComponent
+            let asset = AVURLAsset(url: clip)
+            let facts = try await VideoShrinker.facts(of: asset, bytes: 1)
+            func measure(_ kind: String, _ base: Double, _ properties: [String: Any]) async throws {
+                let copy = folder.appendingPathComponent("copy_\(name)_\(kind)_\(base).mov")
+                try await encode(asset, facts, properties, to: copy)
+                let score = try await VideoTrial.score(AVURLAsset(url: copy), of: asset, facts: facts)
+                print("SETTING", name, kind, base, String(format: "%.4f", score))
+            }
+            for base in [1.4, 1.9, 2.2, 3, 4, 5.5] {
+                let rate = ShrinkPlan(.smaller, base: base, facts: facts)!.bitrate
+                try await measure("usual", base, [AVVideoAverageBitRateKey: rate])
+                try await measure("even", base, [
+                    AVVideoAverageBitRateKey: rate, kVTCompressionPropertyKey_SpatialAdaptiveQPLevel as String: kVTQPModulationLevel_Disable,
+                ])
+            }
+            for quality in [0.3, 0.4, 0.5, 0.6, 0.7] {
+                try await measure("quality", quality, [kVTCompressionPropertyKey_Quality as String: quality])
+            }
+        }
+    }
+
+    private func encode(_ asset: AVAsset, _ facts: VideoFacts, _ properties: [String: Any], to url: URL) async throws {
+        let track = try await asset.loadTracks(withMediaType: .video)[0]
+        let reader = try AVAssetReader(asset: asset)
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+        ])
+        reader.add(output)
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.hevc, AVVideoWidthKey: facts.width, AVVideoHeightKey: facts.height,
+            AVVideoCompressionPropertiesKey: properties.merging([
+                AVVideoExpectedSourceFrameRateKey: Int(facts.framesPerSecond.rounded()),
+                AVVideoProfileLevelKey: kVTProfileLevel_HEVC_Main_AutoLevel as String,
+            ]) { first, _ in first },
+        ])
+        writer.add(input)
+        XCTAssertTrue(reader.startReading())
+        XCTAssertTrue(writer.startWriting(), "\(String(describing: writer.error))")
+        writer.startSession(atSourceTime: .zero)
+        while let sample = output.copyNextSampleBuffer() {
+            while !input.isReadyForMoreMediaData { try await Task.sleep(nanoseconds: 1_000_000) }
+            guard input.append(sample) else { break }
+        }
+        input.markAsFinished()
+        await writer.finishWriting()
+        XCTAssertEqual(writer.status, .completed, "\(String(describing: writer.error))")
     }
 }
