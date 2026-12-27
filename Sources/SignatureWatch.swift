@@ -59,7 +59,8 @@ final class SignatureWatch: ObservableObject {
         await schedule()
     }
 
-    /// iOS sometimes loses this request and never shows its question. Asking again after 8 seconds helps then.
+    /// iOS sometimes loses this request and never shows its question, at least on a new simulated iPhone.
+    /// So this asks again after 8 seconds. Whether that brings the question back hasn't been seen yet.
     private func ask() async -> Bool {
         permission = nil
         var ticks = 0
