@@ -228,7 +228,7 @@ This was set with 24 real videos (4K and 1080p: sports, everyday scenes, how-to)
 | L4 | Marks on tiles | Video length, heart, and a red bin for items in the trash. Hidden at 7 columns, except the bin. *Largest files* shows the size instead of the length |
 | L5 | Select | Tap **Select**, then tap or slide across items. Zooming with two fingers never selects. **Select All** takes everything shown. Then share, favourite, add to an album, make smaller or send to the trash, with Undo |
 | L6 | Long press | Review that month (Photos tab), Share, Add to Album, Make smaller (videos), Favourite, Move to trash |
-| L7 | Review these | Every grid has a button to swipe through exactly those items |
+| L7 | Review these | Every grid has a button to swipe through exactly those items, without what is in the trash already |
 | L8 | Show only some | Buttons above a month, year, day, album or category: **Not decided, Videos, Photos, Live Photos, Screenshots**. Only those that tell some of its items apart. Reviewing then goes through just these, and the title says so: "July 2024, videos" |
 | A1 | Main categories | Cover cards: Favourites, Videos, Screenshots, Live Photos |
 | A2 | Media types | Screen recordings, Portraits, Panoramas, Bursts, Selfies, RAW. Empty ones are hidden |
@@ -244,7 +244,7 @@ Each card says its main point in words, and most lead to items you can review.
 |---|---|---|---|
 | I0 | Space saved | What making videos and Live Photos smaller has brought: space saved, how many, and the average reduction. Counted once the originals are deleted. What still waits in the trash is named separately | – |
 | I1 | Library | Total items and size, split into videos, photos, Live Photos and screenshots. Two bars compare their share of the **items** with their share of the **space** | Each category |
-| I2 | Good places to start | **Similar photos. Screenshots over a year old. Videos under 3 seconds. Screen recordings.** And **Videos**, with how much could be saved. Count and size of each, hidden when empty | Each set |
+| I2 | Good places to start | **Similar photos. Screenshots over a year old. Videos under 3 seconds. Screen recordings.** And **Make videos smaller**, which opens the Videos page. Count and size of each, hidden when empty | Each set |
 | I3 | Largest files | Top five photos and videos, and **See all by size** | Item view, or a grid sorted by size |
 | I4 | Largest months | The five months that take the most space | Each month |
 | I5 | Years | Bar chart per year, by number of items or by space, and the busiest day. Tap either | That year or day |
