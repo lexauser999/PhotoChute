@@ -9,6 +9,8 @@ final class PhotoChuteUITests: XCTestCase {
     override func setUp() {
         continueAfterFailure = false
         app.launchArguments = ["-resetProgress"]
+        // Else iOS sends all its notes to the test's output, and on a slow machine the app waits for that.
+        app.launchEnvironment["OS_ACTIVITY_MODE"] = "disable"
         app.launch()
         if app.buttons["welcomeContinue"].waitForExistence(timeout: 5) {
             snapshot("0-welcome")

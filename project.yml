@@ -43,7 +43,7 @@ targets:
     platform: iOS
     sources:
       - path: UITests
-        excludes: [Media, MakeLivePhoto.swift]
+        excludes: [Media, MakeLivePhoto.swift, quiet.py]
     dependencies:
       - target: PhotoChute
     settings:

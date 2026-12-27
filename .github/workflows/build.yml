@@ -171,8 +171,7 @@ jobs:
             sleep 10
           done
           uptime
-          # Filming the largest iPhone takes more memory than these machines have, and then iOS hardly answers.
-          sed -i '' 's/>screenRecording</>screenshots</' build/sim/Build/Products/*.xctestrun
+          python3 UITests/quiet.py build/sim/Build/Products/*.xctestrun
           ONLY=()
           for t in ${{ matrix.tests }}; do ONLY+=("-only-testing:PhotoChuteUITests/PhotoChuteUITests/$t"); done
           xcodebuild test-without-building "${ONLY[@]}" -collect-test-diagnostics never \
