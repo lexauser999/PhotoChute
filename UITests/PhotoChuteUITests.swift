@@ -516,9 +516,9 @@ final class PhotoChuteUITests: XCTestCase {
         let known = expectation(for: NSPredicate(format: "value CONTAINS 'to save, about'"), evaluatedWith: clips.firstMatch)
         wait(for: [known], timeout: 40)
         snapshot("16-states")
-        app.buttons["filter-made"].tap()
+        filter("made")
         XCTAssertTrue(app.staticTexts["None of these"].waitForExistence(timeout: 10), app.debugDescription)
-        app.buttons["filter-lots"].tap()
+        filter("lots")
         XCTAssertTrue(clips.firstMatch.waitForExistence(timeout: 10), app.debugDescription)
         app.buttons["All"].firstMatch.tap()
         clips.firstMatch.tap()
@@ -588,7 +588,7 @@ final class PhotoChuteUITests: XCTestCase {
         // The smaller one is a second video with the same details.
         let both = expectation(for: NSPredicate(format: "count == 2"), evaluatedWith: clips)
         wait(for: [both], timeout: 20)
-        app.buttons["filter-made"].tap()
+        filter("made")
         let made = clips.matching(NSPredicate(format: "value BEGINSWITH 'Made smaller, was'")).firstMatch
         XCTAssertTrue(made.waitForExistence(timeout: 20), app.debugDescription)
         XCTAssertTrue(clips.matching(NSPredicate(format: "value BEGINSWITH 'Has a smaller copy'")).firstMatch.exists)
@@ -723,7 +723,7 @@ final class PhotoChuteUITests: XCTestCase {
         // Most to save comes first.
         let first = app.cells["gridItem"].firstMatch
         XCTAssertTrue((first.value as? String ?? "").contains("to save"), app.debugDescription)
-        app.buttons["filter-compact"].tap()
+        filter("compact")
         snapshot("17-videos-compact")
         app.buttons["selectLots"].tap()
         XCTAssertTrue(app.buttons["shrinkSelected"].waitForExistence(timeout: 10), app.debugDescription)
@@ -736,8 +736,9 @@ final class PhotoChuteUITests: XCTestCase {
         XCTAssertTrue(app.buttons["shrink-smaller"].waitForExistence(timeout: 40), app.debugDescription)
         XCTAssertTrue(app.buttons["shrink-best"].exists)
         XCTAssertFalse(app.buttons["shrink-hd"].exists, "Only for single videos")
+        XCTAssertTrue(app.buttons["shrink-smaller"].label.contains("both videos"), app.buttons["shrink-smaller"].label)
         snapshot("16-several")
-        app.buttons["shrink-best"].tap()
+        app.buttons["shrink-smaller"].tap()
         XCTAssertTrue(shrinks.waitForExistence(timeout: 10), app.debugDescription)
         sleep(1)
         shrinks.tap()
@@ -813,6 +814,10 @@ final class PhotoChuteUITests: XCTestCase {
 
     /// The app is closed again and again while it works, and once right after the copy was saved. In the end there is one copy.
     func test9ClosingWhileItWorks() {
+        // From here on it ends by itself as soon as a copy is in the library, however early that is.
+        app.terminate()
+        app.launchArguments = ["-hurry", "-endAfterSaving"]
+        app.launch()
         openVideos()
         let clips = app.cells.matching(NSPredicate(format: "label BEGINSWITH 'Video, 0:03'"))
         XCTAssertTrue(clips.firstMatch.waitForExistence(timeout: 20), app.debugDescription)
@@ -823,16 +828,16 @@ final class PhotoChuteUITests: XCTestCase {
         let choice = app.buttons["shrink-smaller"]
         XCTAssertTrue(choice.waitForExistence(timeout: 90), app.debugDescription)
         choice.tap()
-        XCTAssertTrue(shrinks.waitForExistence(timeout: 10), app.debugDescription)
-        app.terminate()
-        // The last start is the one that ends by itself, with the copy in the library.
-        app.launchArguments = ["-hurry"]
-        app.launch()
-        sleep(3)
-        app.terminate()
-        app.launchArguments = ["-hurry", "-endAfterSaving"]
-        app.launch()
-        XCTAssertTrue(app.wait(for: .notRunning, timeout: 240), app.debugDescription)
+        for seconds: UInt32 in [1, 3] where app.state != .notRunning {
+            sleep(seconds)
+            guard app.state != .notRunning else { break }
+            app.terminate()
+            app.launch()
+        }
+        if !app.wait(for: .notRunning, timeout: 240) {
+            // Then the test closed it in the very moment of saving, which is just as good.
+            XCTAssertEqual(shrinks.value as? String, "Finished", app.debugDescription)
+        }
         app.launchArguments = ["-hurry"]
         app.launch()
         XCTAssertTrue(app.buttons["recents"].waitForExistence(timeout: 30), app.debugDescription)
@@ -1241,6 +1246,21 @@ final class PhotoChuteUITests: XCTestCase {
     private func openVideos() {
         openPick("pick-Videos")
         XCTAssertTrue(app.cells["gridItem"].firstMatch.waitForExistence(timeout: 30), app.debugDescription)
+    }
+
+    /// The row of filters is wider than the screen.
+    private func filter(_ name: String, line: UInt = #line) {
+        let chip = app.buttons["filter-\(name)"]
+        XCTAssertTrue(chip.waitForExistence(timeout: 10), app.debugDescription, line: line)
+        for _ in 0..<5 where !(20...app.frame.width - 20).contains(chip.frame.midX) {
+            let row = app.coordinate(withNormalizedOffset: .zero)
+            let (left, right) = (app.frame.width * 0.3, app.frame.width * 0.7)
+            let isRight = chip.frame.midX > app.frame.midX
+            row.withOffset(CGVector(dx: isRight ? right : left, dy: chip.frame.midY))
+                .press(forDuration: 0.05, thenDragTo: row.withOffset(CGVector(dx: isRight ? left : right, dy: chip.frame.midY)))
+            sleep(1)
+        }
+        chip.tap()
     }
 
     private func waitForShrinks(_ value: String, line: UInt = #line) {

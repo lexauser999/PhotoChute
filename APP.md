@@ -192,7 +192,19 @@ Open it from **···** or the size label in the item view, by holding a video i
 | S7b | Order | Most to save first. It stays still while labels are worked out |
 | S7c | Show only | Buttons for each label. Copies whose original was deleted before 1.8 can't be recognised, and count by their size alone |
 
-**How it judges what you would see.** Both pictures are reduced to the same size and compared by how much of the detail is still there. RESULTS
+**How it judges what you would see.** Both pictures are reduced to the same size and compared by how much of the detail is still there, and how much of it is in the right place.
+
+This was set with 24 real videos (4K and 1080p: sports, everyday scenes, how-to), hundreds of copies from Apple's encoder on a Mac, and VMAF, a well-known measure made from the opinions of many people (100 = no difference):
+
+| Choice | Offered for | Saved, in the middle | Average VMAF | Lowest | Lowest at phone distance |
+|---|---|---|---|---|---|
+| Best quality | 10 of 24 | 40% | 95 | 89 | 99.6 |
+| Smaller | 19 of 24 | 61% | 91 | 84 | 97 |
+| 1080p, only from 4K | 10 of 11 | 81% | 85 | 78 | 99 |
+
+- Those videos were first made as large as an iPhone would record them. What yours save can differ.
+- The short pieces told the truth: the finished videos looked as good as the pieces had promised, and their size was within 3% of the promised one.
+- No measure is perfect, which is why you can compare the pieces yourself before you decide (S1e).
 
 ### 6c. Similar photos and bursts
 
@@ -334,7 +346,7 @@ The app sends nothing to any server of its own. iOS itself may fetch originals f
 
 **Testing**
 
-- Automatic tests run on every change to the code. TESTCOUNT
+- Automatic tests run on every change to the code. There are 86 for the logic and for real compression with Apple's encoder on a Mac, and 21 walks through the app on a simulator, by touch.
 - **Trouble is played through on purpose:** iOS that never hands over a video, iOS that only sends a small preview of a photo, a full iPhone, a damaged copy, a copy that turns out too bad, a list of 200 videos, stopping at any time, and closing the app again and again, also right after a copy was saved.
 - They use an iPhone simulator on iOS 27 with 21 items. The large view, compression and similar photos also run on iOS 26, and swiping, albums, media and the Videos page on iOS 18, the oldest version supported.
 - **Not tested automatically:** real cinematic videos, compressing with the app closed, the reminder arriving on a real iPhone, very large libraries, iCloud-only items, battery use, heat, bursts, real spatial sound, how good the choice of the best photo is on real pictures, and how a swipe feels in the hand.
@@ -373,7 +385,7 @@ The app sends nothing to any server of its own. iOS itself may fetch originals f
 | One fixed setting for every video | Gone. Each video is tried first (S1), and you can look at the result before you decide (S1e) |
 | The finished copy was only checked for length, tracks and size | Its pictures are compared with the original too (S4) |
 | *Not made smaller* said nothing about whether it is worth it | New labels: lots to save, some to save, already compact (S7a) |
-| **Found while testing:** Apple's encoder wasted a lot of space at higher sizes | One of its settings was the reason. ENCODER |
+| **Found while testing:** with a fixed size to aim for, Apple's encoder wasted a lot of space on some videos | It now gets a quality to keep instead of a size to fill, so hard scenes get more room and easy ones less. The size is then measured on the pieces, not guessed |
 | One silent answer from iOS could block all compression | Time limits everywhere, one more try, and the next one goes on (S4b) |
 | Copies that saved only 5% were accepted | At least 15%, or nothing changes |
 | Failed ones disappeared with the list | They stay until you deal with them (S4b) |

@@ -257,7 +257,7 @@ struct ShrinkView: View {
             }
             guard !plans.isEmpty else { return nil }
             let count = plans.count == items.count
-                ? "all \(plans.count.formatted()) videos" : "\(plans.count.formatted()) of \(items.count.formatted()) videos"
+                ? (plans.count == 2 ? "both videos" : "all \(plans.count.formatted()) videos") : "\(plans.count.formatted()) of \(items.count.formatted()) videos"
             return Choice(
                 id: goal.rawValue, title: goal.title,
                 text: (goal == .best ? "Look the same, " : "May be slightly softer, ") + count,
@@ -400,8 +400,11 @@ struct ShrinkView: View {
                 }
                 Spacer()
                 VStack(alignment: .trailing, spacing: 3) {
-                    Text("About \(sizeText(choice.after))").font(.headline)
-                    Text("\(saved.formatted(.percent.precision(.fractionLength(0)))) smaller")
+                    // One choice may fit fewer of them than another, so the sizes afterwards can't be compared.
+                    Text(items.count > 1 ? "Saves ~\(sizeText(choice.before - choice.after))" : "About \(sizeText(choice.after))")
+                        .font(.headline)
+                    Text(items.count > 1 ? "of \(sizeText(choice.before))"
+                        : "\(saved.formatted(.percent.precision(.fractionLength(0)))) smaller")
                         .font(.subheadline).foregroundColor(.subdued)
                 }
             }
