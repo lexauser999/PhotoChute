@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
@@ -64,11 +64,21 @@ jobs:
       - uses: actions/checkout@v7
       - run: swift test
 
-  # The app and its UI tests for the simulator, built once for all test groups.
+  # The app and its UI tests for the simulator, built once for all test groups that use the same Xcode.
   # Runs alongside the build, so the IPA doesn't wait for the simulator.
   prepare:
-    runs-on: macos-26
+    name: prepare ${{ matrix.xcode }}
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - xcode: 27
+            os: xcode-27
+          # Machines that still have older iPhones can't run tests built with a newer Xcode.
+          - xcode: 26
+            os: macos-26
     steps:
       - uses: actions/checkout@v7
 
@@ -90,7 +100,7 @@ jobs:
 
       - uses: actions/upload-artifact@v7
         with:
-          name: simulator-build
+          name: simulator-build-${{ matrix.xcode }}
           path: tests.tgz
           retention-days: 3
 
@@ -99,7 +109,7 @@ jobs:
   test:
     name: test ${{ matrix.group }}
     needs: prepare
-    runs-on: ${{ matrix.os || 'macos-26' }}
+    runs-on: ${{ matrix.os || 'xcode-27' }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -118,23 +128,31 @@ jobs:
           # The oldest iOS the app runs on. Only the older machines still have a simulator for it.
           - group: ios18
             os: macos-15
+            xcode: 26
             ios: iOS-18
             tests: test1Swiping test4AlbumsAndMedia
+          - group: ios26
+            os: macos-26
+            xcode: 26
+            ios: iOS-26
+            tests: test3LibraryAndViewer test7MakingAVideoSmaller
     steps:
       - uses: actions/checkout@v7
 
       - name: Start simulator
         run: |
           # The tests are built with this version, and older ones can't run them.
-          test -z "${{ matrix.os }}" || sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
-          UDID=$(xcrun simctl list devices available -j | jq -r '[.devices | to_entries[] | select(.key | contains("${{ matrix.ios || 'iOS' }}")) | .value[] | select(.name | startswith("iPhone"))] | last | .udid')
+          test "${{ matrix.os }}" != macos-15 || sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)"
+          # The largest iPhone if there is one, because that is what the app is used on.
+          UDID=$(xcrun simctl list devices available -j | jq -r '[.devices | to_entries[] | select(.key | contains("${{ matrix.ios || 'iOS-27' }}")) | .value[] | select(.name | startswith("iPhone"))] | (map(select(.name == "iPhone 18 Pro Max")) | last) // last | .udid')
+          xcrun simctl list devices available | grep "$UDID"
           test -n "$UDID" && test "$UDID" != null
           echo "UDID=$UDID" >> "$GITHUB_ENV"
           xcrun simctl boot "$UDID"
 
       - uses: actions/download-artifact@v8
         with:
-          name: simulator-build
+          name: simulator-build-${{ matrix.xcode || 27 }}
 
       - name: UI test
         run: |
