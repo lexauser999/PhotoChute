@@ -25,7 +25,7 @@ struct PieceView: View {
                 HStack(alignment: .top) {
                     Button { dismiss() } label: {
                         Image(systemName: "chevron.down").font(.headline).frame(width: 44, height: 44)
-                            .background(.black.opacity(0.5), in: Circle())
+                            .background(.black.opacity(0.6), in: Circle())
                     }
                     .accessibilityLabel("Close")
                     .accessibilityIdentifier("closePieces")
@@ -35,20 +35,23 @@ struct PieceView: View {
                         Text(choices[index].text).font(.subheadline).foregroundColor(.white.opacity(0.75))
                     }
                     .lineLimit(1).minimumScaleFactor(0.7)
+                    .padding(.horizontal, 16).padding(.vertical, 4)
                     .frame(minHeight: 44)
+                    // Zoomed in, there may be anything behind it, and the line as well.
+                    .background(.black.opacity(0.6), in: Capsule())
                     .accessibilityElement(children: .combine)
                     .accessibilityIdentifier("piecesTitle")
                     Spacer()
                     Button { isPlaying.toggle() } label: {
                         Image(systemName: isPlaying ? "pause.fill" : "play.fill").font(.headline).frame(width: 44, height: 44)
-                            .background(.black.opacity(0.5), in: Circle())
+                            .background(.black.opacity(0.6), in: Circle())
                     }
                     .accessibilityLabel(isPlaying ? "Pause" : "Play")
                     .accessibilityIdentifier("piecesPlay")
                 }
                 Spacer()
-                Text("Drag the line, and zoom in to look closely").font(.footnote).foregroundColor(.white.opacity(0.75))
-                    .shadow(radius: 3)
+                Text("Drag the line, and zoom in to look closely").font(.footnote).foregroundColor(.white.opacity(0.85))
+                    .padding(.horizontal, 12).padding(.vertical, 5).background(.black.opacity(0.6), in: Capsule())
                 if choices.count > 1 {
                     HStack(spacing: 4) {
                         ForEach(Array(choices.enumerated()), id: \.offset) { place, choice in
