@@ -198,12 +198,13 @@ This was set with 24 real videos (4K and 1080p: sports, everyday scenes, how-to)
 
 | Choice | Offered for | Saved, in the middle | Average VMAF | Lowest | Lowest at phone distance |
 |---|---|---|---|---|---|
-| Best quality | 10 of 24 | 40% | 95 | 89 | 99.6 |
-| Smaller | 19 of 24 | 61% | 91 | 84 | 97 |
-| 1080p, only from 4K | 10 of 11 | 81% | 85 | 78 | 99 |
+| Best quality | 13 of 24 | 33% | 95 | 89 | 99.6 |
+| Smaller | 20 of 24 | 58% | 90 | 84 | 97 |
+| 1080p, only from 4K | 9 of 11 | 81% | 84 | 78 | 99 |
 
 - Those videos were first made as large as an iPhone would record them. What yours save can differ.
-- The short pieces told the truth: the finished videos looked as good as the pieces had promised, and their size was within 3% of the promised one.
+- The short pieces told the truth: 42 of 43 finished videos looked as good as promised, and their size was within 3% of the promised one. The other one looked worse, was noticed by the check at the end (S4), and was thrown away.
+- Trying a video took 3 to 14 seconds on that Mac. How long your iPhone needs isn't measured yet.
 - No measure is perfect, which is why you can compare the pieces yourself before you decide (S1e).
 
 ### 6c. Similar photos and bursts
