@@ -171,8 +171,8 @@ jobs:
           xcrun simctl addmedia "$UDID" build/live/IMG_0100.JPG build/live/IMG_0100.MOV
           # A new iPhone is busy with itself at first, and hardly answers apps in that time.
           uptime
-          for i in $(seq 60); do
-            test "$(sysctl -n vm.loadavg | awk '{print int($2)}')" -lt 12 && break
+          for i in $(seq 36); do
+            test "$(sysctl -n vm.loadavg | awk '{print int($2)}')" -lt 60 && break
             sleep 10
           done
           uptime

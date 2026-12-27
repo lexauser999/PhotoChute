@@ -440,6 +440,9 @@ final class ShrinkQueue: ObservableObject {
                 tooLarge.insert(job.id)
                 return .waiting
             }
+            if case VideoShrinker.Failure.worse(let promised, let found) = error {
+                outside.note(String(format: "copy looked worse, %.3f instead of %.3f", found, promised))
+            }
             if let text = Self.reasonToLeave(error) { return .left(text) }
             if wasLeft {
                 // iOS takes away the encoder and the connection, so it starts again later.

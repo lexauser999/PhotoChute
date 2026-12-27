@@ -11,8 +11,13 @@ enum VideoShrinker {
         /// Even the gentlest way could be seen.
         case visible
         /// The finished copy matches the original less than the tried part did.
-        case worse
+        case worse(promised: Double, found: Double)
     }
+
+    #if os(macOS)
+    /// For tests, because the encoders of Apple's devices don't all work alike.
+    nonisolated(unsafe) static var isInSoftware = false
+    #endif
 
     static func facts(of asset: AVAsset, bytes: Int64) async throws -> VideoFacts {
         let pictures = try await asset.loadTracks(withMediaType: .video)
@@ -79,7 +84,7 @@ enum VideoShrinker {
                 report(.comparing)
                 let score = try await VideoTrial.score(AVURLAsset(url: url), of: asset, facts: facts)
                 if score >= plan.least ?? 0 { return plan }
-                guard !isSecond, let better = plan.better(for: facts) else { throw Failure.worse }
+                guard !isSecond, let better = plan.better(for: facts) else { throw Failure.worse(promised: plan.least ?? 0, found: score) }
                 plan = better
                 isSecond = true
                 try? FileManager.default.removeItem(at: url)
@@ -190,6 +195,13 @@ enum VideoShrinker {
             AVVideoScalingModeKey: AVVideoScalingModeResize,
             AVVideoCompressionPropertiesKey: compression,
         ]
+        #if os(macOS)
+        if isInSoftware {
+            settings[AVVideoEncoderSpecificationKey] = [
+                kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder as String: false,
+            ]
+        }
+        #endif
         // Without these, HDR colours would look washed out.
         if let primaries = value(kCMFormatDescriptionExtension_ColorPrimaries), let curve,
            let matrix = value(kCMFormatDescriptionExtension_YCbCrMatrix) {

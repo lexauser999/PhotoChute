@@ -51,8 +51,9 @@ struct VideoTrial {
 
         let grid = Match.grid(width: facts.width, height: facts.height)
         let shown = try await Reading(reel, grid: grid)
-        // Nine or so of each piece say enough.
-        let step = max(1, Int((facts.framesPerSecond * Self.length / 9).rounded()))
+        // Eight or so of each piece say enough. Never every second, fourth or eighth one, because encoders often give
+        // just those more room than the ones between them.
+        let step = Int((facts.framesPerSecond * Self.length / 9).rounded()) | 1
         let before = try await shown.pictures(in: nil, step: step)
         guard !before.isEmpty else { throw VideoShrinker.Failure.noPicture }
 

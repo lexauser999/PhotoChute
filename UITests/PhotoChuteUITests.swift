@@ -736,7 +736,7 @@ final class PhotoChuteUITests: XCTestCase {
         XCTAssertTrue(app.buttons["shrink-smaller"].waitForExistence(timeout: 40), app.debugDescription)
         XCTAssertTrue(app.buttons["shrink-best"].exists)
         XCTAssertFalse(app.buttons["shrink-hd"].exists, "Only for single videos")
-        XCTAssertTrue(app.buttons["shrink-smaller"].label.contains("both videos"), app.buttons["shrink-smaller"].label)
+        XCTAssertTrue(app.buttons["shrink-smaller"].label.contains("2 of 4 videos"), app.buttons["shrink-smaller"].label)
         snapshot("16-several")
         app.buttons["shrink-smaller"].tap()
         XCTAssertTrue(shrinks.waitForExistence(timeout: 10), app.debugDescription)

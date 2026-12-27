@@ -120,6 +120,58 @@ final class VideoTrialTests: XCTestCase {
         } catch {}
     }
 
+    /// What the pieces promise has to hold for the finished copy, with both kinds of encoder.
+    func testTheCopyIsAsGoodAsThePieces() async throws {
+        defer { VideoShrinker.isInSoftware = false }
+        let (asset, facts) = try await load(movie)
+        for isInSoftware in [false, true] {
+            VideoShrinker.isInSoftware = isInSoftware
+            let pieces = folder.appendingPathComponent("pieces-\(isInSoftware)")
+            try FileManager.default.createDirectory(at: pieces, withIntermediateDirectories: true)
+            let trial = try await VideoTrial.run(asset, facts: facts, goals: Goal.allCases, in: pieces) { _ in }
+            let plans = trial.check.plans(for: facts)
+            print("software", isInSoftware, trial.check.choices)
+            for plan in plans {
+                let copy = folder.appendingPathComponent("\(isInSoftware)-\(plan.goal.rawValue).mov")
+                try await VideoShrinker.write(asset, facts: facts, plan: plan, to: copy, type: .mov, extras: .none) { _ in }
+                let every = try await scores(copy, of: asset, size: facts)
+                let whole = try await VideoTrial.score(AVURLAsset(url: copy), of: asset, facts: facts)
+                print("promised", plan.goal, plan.score ?? 0, "found", whole, "every one", every.reduce(0, +) / Double(every.count))
+                print(every.map { String(format: "%.3f", $0) }.joined(separator: " "))
+                XCTAssertGreaterThanOrEqual(whole, try XCTUnwrap(plan.least))
+            }
+            if !isInSoftware { XCTAssertFalse(plans.isEmpty) }
+        }
+    }
+
+    /// One picture after the other.
+    private func scores(_ copy: URL, of original: AVAsset, size: VideoFacts) async throws -> [Double] {
+        let grid = Match.grid(width: size.width, height: size.height)
+        func pictures(_ asset: AVAsset) async throws -> [Match.Picture] {
+            let tracks = try await asset.loadTracks(withMediaType: .video)
+            let reader = try AVAssetReader(asset: asset)
+            let output = AVAssetReaderTrackOutput(track: try XCTUnwrap(tracks.first), outputSettings: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+            ])
+            reader.add(output)
+            XCTAssertTrue(reader.startReading())
+            var found: [Match.Picture] = []
+            while let sample = output.copyNextSampleBuffer() {
+                guard let buffer = CMSampleBufferGetImageBuffer(sample) else { continue }
+                CVPixelBufferLockBaseAddress(buffer, .readOnly)
+                defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+                found.append(Match.Picture(
+                    UnsafeRawPointer(try XCTUnwrap(CVPixelBufferGetBaseAddressOfPlane(buffer, 0))),
+                    width: CVPixelBufferGetWidthOfPlane(buffer, 0), height: CVPixelBufferGetHeightOfPlane(buffer, 0),
+                    rowBytes: CVPixelBufferGetBytesPerRowOfPlane(buffer, 0), isDeep: false, grid: grid))
+            }
+            return found
+        }
+        let (old, new) = (try await pictures(original), try await pictures(AVURLAsset(url: copy)))
+        XCTAssertEqual(old.count, new.count)
+        return zip(old, new).map { Match.score($0, $1) }
+    }
+
     /// The finished copy is far worse than the tried part was. It gets a second chance with more room.
     func testATooBadCopyIsMadeAgain() async throws {
         let (asset, facts) = try await load(movie)
