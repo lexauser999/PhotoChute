@@ -9,6 +9,8 @@ final class SignatureWatch: ObservableObject {
     /// Nil if it isn't known, or so far away that it doesn't matter.
     let expires: Date?
     @Published private(set) var isReminding = UserDefaults.standard.bool(forKey: key)
+    /// When the reminder comes, or why it doesn't. Only once iOS has accepted it.
+    @Published private(set) var note: String?
 
     private static let key = "remindsOfEnd"
     private static let ids = ["signature-0", "signature-1"]
@@ -23,7 +25,7 @@ final class SignatureWatch: ObservableObject {
         #endif
         expires = found.flatMap { Signature.isWorthTelling($0, now: Date()) ? $0 : nil }
         // Installing it again moves the end.
-        if isReminding { schedule() }
+        if isReminding { Task { await schedule() } }
     }
 
     /// In the last day.
@@ -46,22 +48,34 @@ final class SignatureWatch: ObservableObject {
             guard isReminding else { return }
         }
         UserDefaults.standard.set(isOn, forKey: Self.key)
-        schedule()
+        await schedule()
     }
 
-    private func schedule() {
+    private func schedule() async {
         let center = UNUserNotificationCenter.current()
         center.removePendingNotificationRequests(withIdentifiers: Self.ids)
+        note = nil
         guard isReminding, let expires else { return }
+        // Can be switched off in the Settings app at any time.
+        guard await center.notificationSettings().authorizationStatus != .denied else {
+            if isReminding { note = "Notifications are off for PhotoChute in the Settings app." }
+            return
+        }
+        var first: Date?
         for (id, date) in zip(Self.ids, Signature.reminders(before: expires, now: Date())) {
             let content = UNMutableNotificationContent()
             content.title = "PhotoChute stops opening soon"
             content.body = "Install it again with Sideloadly before \(expires.formatted(date: .abbreviated, time: .shortened)). Don't delete the app, or your progress is lost."
             content.sound = .default
-            center.add(UNNotificationRequest(
+            let isAdded = (try? await center.add(UNNotificationRequest(
                 identifier: id, content: content,
-                trigger: UNTimeIntervalNotificationTrigger(timeInterval: max(1, date.timeIntervalSinceNow), repeats: false)))
+                trigger: UNTimeIntervalNotificationTrigger(timeInterval: max(1, date.timeIntervalSinceNow), repeats: false)))) != nil
+            if isAdded, first == nil { first = date }
         }
+        // Switched off again in the meantime.
+        guard isReminding else { return center.removePendingNotificationRequests(withIdentifiers: Self.ids) }
+        note = first.map { "You'll be reminded on \($0.formatted(date: .abbreviated, time: .shortened))." }
+            ?? "There is too little time left for a reminder."
     }
 }
 

@@ -81,9 +81,9 @@ struct ChuteView: View {
         .preferredColorScheme(.dark)
         .appFont()
         .interactiveDismissDisabled(isLocked)
+        .task(id: model.chute.count) { free = await VideoLibrary.freeSpace() }
         .task(id: model.chute.map(\.id)) {
             selected.formIntersection(model.chute.map(\.id))
-            free = VideoLibrary.freeSpace
             let assets = await model.withHiddenFrames(model.chute)
             if !Task.isCancelled { hiddenFrames = assets.count - model.chute.count }
             let found = await SizeIndex.shared.sizes(of: assets)

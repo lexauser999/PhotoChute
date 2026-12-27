@@ -308,7 +308,7 @@ final class ShrinkQueue: ObservableObject {
         guard let plan = ShrinkPlan.plan(level, for: facts) else { throw VideoShrinker.Failure.notSmaller }
         let name = await Aside.run { VideoLibrary.name(of: asset) }
         guard let type = VideoLibrary.type(of: name) else { throw Problem.unknownType }
-        guard VideoLibrary.hasSpace(for: plan.bytes) else { throw Problem.noSpace }
+        guard await VideoLibrary.hasSpace(for: plan.bytes) else { throw Problem.noSpace }
         let file = try VideoLibrary.temporaryFile(name)
         defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
         set(.working(0), for: job.id)
@@ -346,7 +346,7 @@ final class ShrinkQueue: ObservableObject {
         let asset = job.item.asset
         let traits = await VideoLibrary.traits(of: asset.localIdentifier)
         guard let before = await SizeIndex.shared.sizes(of: [asset])[asset.localIdentifier] else { throw Problem.notLoaded }
-        guard VideoLibrary.hasSpace(for: before) else { throw Problem.noSpace }
+        guard await VideoLibrary.hasSpace(for: before) else { throw Problem.noSpace }
         let (file, name) = try await VideoLibrary.still(of: asset)
         defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
         guard VideoLibrary.bytes(of: file) < before else { throw VideoShrinker.Failure.notSmaller }

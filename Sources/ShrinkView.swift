@@ -186,7 +186,7 @@ struct ShrinkView: View {
             notes.insert("\(cinematic.formatted()) of \(touched.count.formatted()) videos \(cinematic == 1 ? "is" : "are") cinematic. The blur stays, but the focus can't be changed any more in the smaller ones.", at: 0)
         }
         // The copies need their space before the originals are gone.
-        if let least = choices.map(\.after).min(), !VideoLibrary.hasSpace(for: least / 2) {
+        if let least = choices.map(\.after).min(), await !VideoLibrary.hasSpace(for: least / 2) {
             notes.insert("There may not be enough free space for all of them. Those that don't fit are skipped.", at: 0)
         }
         phase = .choosing(choices, notes: notes)
@@ -223,7 +223,7 @@ struct ShrinkView: View {
             notes.append(isOne ? "Your edits are part of the copy. They can't be taken back there, only in the original."
                 : Self.editNote(edited, of: found.count, "photos"))
         }
-        if !VideoLibrary.hasSpace(for: after / 2) {
+        if await !VideoLibrary.hasSpace(for: after / 2) {
             notes.insert("There may not be enough free space for all of this. What doesn't fit is skipped.", at: 0)
         }
         let count = found.count == items.count ? "All \(found.count.formatted())" : "\(found.count.formatted()) of \(items.count.formatted())"

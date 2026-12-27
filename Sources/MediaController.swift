@@ -22,6 +22,9 @@ private final class Stage {
         }
     }
     private var request: PHImageRequestID?
+    /// Only the latest request counts.
+    private var attempt = 0
+    private var watch: Task<Void, Never>?
 
     init() {
         player.isMuted = true
@@ -35,13 +38,26 @@ private final class Stage {
         clear()
         id = item.id
         state = .loading(nil)
-        let id = item.id
+        ask(item, allowDownload: allowDownload)
+        // iOS sometimes never answers. Asking once more helps then.
+        let first = attempt
+        watch = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 12_000_000_000)
+            guard !Task.isCancelled, let self, self.attempt == first, case .loading(.none) = self.state else { return }
+            self.ask(item, allowDownload: allowDownload)
+        }
+    }
+
+    private func ask(_ item: Item, allowDownload: Bool) {
+        attempt += 1
+        let attempt = attempt
+        if let request { PHImageManager.default().cancelImageRequest(request) }
         let options = PHVideoRequestOptions()
         options.deliveryMode = .automatic
         options.isNetworkAccessAllowed = allowDownload
         options.progressHandler = { [weak self] value, _, _, _ in
             DispatchQueue.main.async {
-                guard let self, self.id == id, case .loading = self.state else { return }
+                guard let self, self.attempt == attempt, case .loading = self.state else { return }
                 self.state = .loading(value)
             }
         }
@@ -50,7 +66,7 @@ private final class Stage {
         ) { [weak self] playerItem, info in
             let isInCloud = info?[PHImageResultIsInCloudKey] as? Bool == true
             DispatchQueue.main.async {
-                guard let self, self.id == id, case .loading = self.state else { return }
+                guard let self, self.attempt == attempt, case .loading = self.state else { return }
                 if let playerItem {
                     self.player.replaceCurrentItem(with: playerItem)
                     self.state = .ready
@@ -64,6 +80,9 @@ private final class Stage {
     func clear() {
         if let request { PHImageManager.default().cancelImageRequest(request) }
         request = nil
+        attempt += 1
+        watch?.cancel()
+        watch = nil
         id = nil
         player.pause()
         if player.currentItem != nil { player.replaceCurrentItem(with: nil) }

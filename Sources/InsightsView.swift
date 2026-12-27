@@ -49,7 +49,7 @@ struct InsightsView: View {
             .navigationDestination(for: Scope.self) { ScopeView(model: model, scope: $0) }
         }
         .task(id: model.version) {
-            free = VideoLibrary.freeSpace
+            free = await VideoLibrary.freeSpace()
             await model.measure()
         }
     }
@@ -405,6 +405,10 @@ struct InsightsView: View {
                     get: { watch.isReminding }, set: { isOn in Task { await watch.setReminding(isOn) } }))
                     .tint(.kept)
                     .accessibilityIdentifier("remindToggle")
+                if let note = watch.note {
+                    Text(note).font(.footnote.monospacedDigit()).foregroundColor(.subdued)
+                        .accessibilityIdentifier("remindNote")
+                }
             }
         }
     }

@@ -200,7 +200,7 @@ Each card says its main point in words, and most lead to items you can review.
 | I7 | Worth a look | Busiest day, longest video | That day, item view |
 | I8 | Deleted | Total deleted through the app and its approximate size, and the free space on the iPhone now | – |
 | I9 | Backup | **Save backup** writes what you kept, the trash and the totals to a small file, wherever you like. **Restore** adds a file to what the app knows: decisions made since then stay. On another iPhone, items are recognised by their exact time, size and length. Those that can't be told apart are left out, and it says how many | Files |
-| I10 | Stops opening in … | Only if the app was installed with a free Apple ID, whose signature lasts 7 days: when that ends, and a switch for a reminder a day and six hours before | – |
+| I10 | Stops opening in … | Only if the app was installed with a free Apple ID, whose signature lasts 7 days: when that ends, and a switch for a reminder a day and six hours before. Below it stands when the next one comes, or why there is none | – |
 
 - Space saved is not counted again under *Deleted*. Videos made smaller in 1.5 aren't included, because the app didn't write that down yet.
 - Until every size is known, grey outlines keep the place of the cards about size, so nothing jumps.
@@ -361,7 +361,7 @@ The app sends nothing to any server of its own. iOS itself may fetch originals f
 1. Make a video smaller, leave the app for a few minutes and come back. Then hold the version number in Insights and send what it says. That tells what iOS allowed.
 2. Make a cinematic video smaller. Does the copy look right, with the blur in it?
 3. After making a video with spatial sound smaller, does **Audio Mix** still appear in Photos?
-4. Are captions, keywords and stars on the smaller copy?
+4. Switch on **Remind me a day before** at the end of Insights. Does the reminder arrive?
 5. Are the swipes smooth? The same report as in question 1 shows it, after about fifty swipes.
 6. Does "Save 120 MB" on the video tiles match what you get in the end?
 7. Is it clear that items you just kept can still be swiped back to, until you tap Continue the next time?

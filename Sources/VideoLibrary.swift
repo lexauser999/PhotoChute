@@ -95,7 +95,7 @@ enum VideoLibrary {
     static func finishedMovie(of asset: PHAsset) async throws -> AVURLAsset? {
         let all = await Aside.run { PHAssetResource.assetResources(for: asset) }
         guard let finished = all.first(where: { $0.type == .fullSizeVideo }) else { return nil }
-        guard hasSpace(for: SizeIndex.bytes(of: finished) ?? 0) else { throw CocoaError(.fileWriteOutOfSpace) }
+        guard await hasSpace(for: SizeIndex.bytes(of: finished) ?? 0) else { throw CocoaError(.fileWriteOutOfSpace) }
         let file = try temporaryFile(finished.originalFilename)
         do {
             try await load(finished, to: file)
@@ -207,15 +207,20 @@ enum VideoLibrary {
     }
 
     /// Free space on this iPhone, including what iOS clears by itself when it is needed. Nil if iOS doesn't tell.
-    static var freeSpace: Int64? {
-        let folder = FileManager.default.temporaryDirectory
-        let free = try? folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
-            .volumeAvailableCapacityForImportantUsage
-        return free.flatMap { $0 > 0 ? $0 : nil }
+    /// iOS adds that up first, which can take a while.
+    static func freeSpace() async -> Int64? {
+        await Aside.run {
+            let folder = FileManager.default.temporaryDirectory
+            let free = try? folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+                .volumeAvailableCapacityForImportantUsage
+            return free.flatMap { $0 > 0 ? $0 : nil }
+        }
     }
 
     /// With some room to spare, because a full iPhone stops working properly.
-    static func hasSpace(for bytes: Int64) -> Bool { freeSpace.map { $0 > 2 * bytes + 300_000_000 } ?? true }
+    static func hasSpace(for bytes: Int64) async -> Bool {
+        await freeSpace().map { $0 > 2 * bytes + 300_000_000 } ?? true
+    }
 
     /// Judged by what the library knows, without opening the file.
     static func roughFacts(_ asset: PHAsset, _ parts: Parts, rate: Double?) -> VideoFacts {
@@ -272,7 +277,7 @@ enum VideoLibrary {
             let some = Array(assets[start..<min(start + 20, assets.count)])
             let read = await Aside.run { some.map { asset in autoreleasepool { parts(of: asset) } } }
             for (asset, parts) in zip(some, read) where parts.total > 0 { found[asset.localIdentifier] = parts }
-            progress(start + some.count)
+            if start + some.count < assets.count { progress(start + some.count) }
         }
         return found
     }

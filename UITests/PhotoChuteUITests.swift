@@ -769,9 +769,18 @@ final class PhotoChuteUITests: XCTestCase {
         let inner = toggle.switches.firstMatch
         if inner.exists { inner.tap() } else { toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap() }
         snapshot("22-switched")
-        tapSystemButton(["Allow"])
+        // iOS doesn't ask if this simulator allows it already.
+        let allow = springboard.buttons["Allow"].firstMatch
+        if allow.waitForExistence(timeout: 10) {
+            sleep(1)
+            allow.tap()
+        }
         let isOn = expectation(for: NSPredicate(format: "value == '1'"), evaluatedWith: toggle)
         wait(for: [isOn], timeout: 20)
+        // Only there once iOS has accepted it.
+        let note = app.staticTexts["remindNote"]
+        XCTAssertTrue(note.waitForExistence(timeout: 20), springboard.debugDescription + app.debugDescription)
+        XCTAssertTrue(note.label.contains("You'll be reminded on"), note.label)
         snapshot("22-reminding")
     }
 
@@ -975,6 +984,12 @@ final class PhotoChuteUITests: XCTestCase {
         let row = monthRow
         sleep(3)
         row.press(forDuration: 2.5)
+        // On a machine that stalls right then, holding arrives as a tap.
+        if !app.buttons["Browse as Grid"].waitForExistence(timeout: 10), app.buttons["closeDeck"].exists {
+            app.buttons["closeDeck"].tap()
+            sleep(3)
+            row.press(forDuration: 2.5)
+        }
     }
 
     /// The newest month of the test photos.
