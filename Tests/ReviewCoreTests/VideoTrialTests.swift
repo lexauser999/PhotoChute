@@ -192,6 +192,7 @@ final class CalibrationTests: XCTestCase {
         let folder = URL(fileURLWithPath: path)
         let clips = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
             .filter { $0.lastPathComponent.hasPrefix("clip-") }.sorted { $0.path < $1.path }
+        XCTAssertTrue(VideoShrinker.canSpreadEvenly)
         for clip in clips {
             let name = clip.deletingPathExtension().lastPathComponent
             let asset = AVURLAsset(url: clip)
@@ -204,7 +205,7 @@ final class CalibrationTests: XCTestCase {
                 let score = try await VideoTrial.score(AVURLAsset(url: copy), of: asset, facts: facts)
                 print("WHOLE", name, kind, plan.base, String(format: "%.4f", score), Double(size) / Double(bytes))
             }
-            for base in [7.5, 5.5, 4, 3, 2.6, 2.2, 1.9, 1.6, 1.2] {
+            for base in ShrinkPlan.rungs {
                 if let plan = ShrinkPlan(.smaller, base: base, facts: facts) { try await measure(plan, "same") }
             }
             if let plan = ShrinkPlan(.hd, base: 3, facts: facts) { try await measure(plan, "hd") }

@@ -1,16 +1,16 @@
 import Foundation
 
-/// Compares pictures of a smaller copy with the original, the way an eye would: by how much of the detail is still there.
+/// Compares pictures of a smaller copy with the original, the way an eye would: by the parts of a picture that suffered most.
 ///
-/// The measure is called visual information fidelity. Of eighteen measures tried on real videos from phones and
-/// cameras, it came closest to VMAF, which was made from the opinions of many people.
+/// The measure is called structural similarity. Of the measures tried on copies of real videos, made by two encoders,
+/// the average of the weakest parts agreed best with VMAF, which was made from the opinions of many people.
 enum Match {
     /// From here on, people don't see a difference next to each other.
-    static let same = 0.865
+    static let same = 0.978
     /// From here on, they only see it when they look for it.
-    static let slightlySofter = 0.785
+    static let slightlySofter = 0.97
     /// Fine enough to notice when something gets softer. Noise is finer than that, and nobody misses it.
-    private static let lines = 270.0
+    private static let lines = 540.0
 
     struct Size: Equatable {
         let width: Int
@@ -127,11 +127,7 @@ enum Match {
                 }
             }
         }
-        /// What an eye doesn't notice anyway.
-        let noise = 2.0
-        var kept = 0.0
-        var all = 0.0
-        var light = 0.0
+        var scores = [Float](repeating: 0, count: (rows - 1) * (columns - 1))
         for row in 0..<rows - 1 {
             for column in 0..<columns - 1 {
                 let place = row * columns + column
@@ -143,27 +139,20 @@ enum Match {
                 let before: Double = max(0, sums[2] - x * x)
                 let after: Double = max(0, sums[3] - y * y)
                 let shared: Double = sums[4] - x * y
-                let gain: Double = before < 0.01 ? 0 : max(0, shared / (before + 0.001))
-                let added: Double = max(0.001, after - gain * shared)
-                kept += log2(1 + gain * gain * before / (added + noise))
-                all += log2(1 + before / noise)
-                let brightness: Double = 2 * x * y + 6.5
-                light += brightness / (x * x + y * y + 6.5)
+                // The usual constants, which keep it steady where there is hardly anything to see.
+                let light: Double = (2 * x * y + 6.5025) / (x * x + y * y + 6.5025)
+                let shape: Double = (2 * shared + 58.5225) / (before + after + 58.5225)
+                scores[row * (columns - 1) + column] = Float(light * shape)
             }
         }
-        let count = Double((rows - 1) * (columns - 1))
-        // A clear sky or a dark room has no detail to lose, so there the brightness decides.
-        return min(1, (kept + 0.02 * count) / (all + 0.02 * count)) * (light / count)
+        // An eye goes to what is wrong. So the weakest twentieth of the picture counts, and not the average.
+        scores.sort()
+        return max(0, Double(scores[(scores.count - 1) / 20]))
     }
 
-    /// For many pictures. The weak ones count, because those are the ones somebody would notice.
+    /// For many pictures.
     static func score(_ pairs: [(Picture, Picture)]) -> Double {
-        let scores = pairs.map { score($0.0, $0.1) }.sorted()
-        guard let first = scores.first else { return 0 }
-        let place = 0.1 * Double(scores.count - 1)
-        let index = Int(place)
-        guard index + 1 < scores.count else { return first }
-        return scores[index] + (place - Double(index)) * (scores[index + 1] - scores[index])
+        pairs.isEmpty ? 0 : pairs.reduce(0) { $0 + score($1.0, $1.1) } / Double(pairs.count)
     }
 
     /// What a way of making a video smaller has to reach to be offered. 1080p is offered as it is, with a word on how it looks.
@@ -177,7 +166,7 @@ enum Match {
 
     /// What the finished copy has to reach. Other moments than the tried ones can come out a little differently.
     static func least(_ goal: Goal, tried: Double) -> Double {
-        goal == .hd ? tried - 0.06 : min(tried, wanted(goal)) - 0.02
+        goal == .hd ? tried - 0.02 : min(tried, wanted(goal)) - 0.004
     }
 }
 

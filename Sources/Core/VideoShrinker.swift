@@ -139,6 +139,16 @@ enum VideoShrinker {
     /// The finished version of a cinematic video is an ordinary one, and must not claim to be anything else.
     private static func isCinematic(_ name: String?) -> Bool { name?.contains("cinematic") == true }
 
+    /// Usually the encoder gives plain parts of a picture more room. On real videos, copies of the same size looked
+    /// better without that, and above a certain size it took up to three times the space for the same quality.
+    static let canSpreadEvenly: Bool = {
+        var found: CFDictionary?
+        let result = VTCopySupportedPropertyDictionaryForEncoder(
+            width: 1920, height: 1080, codecType: kCMVideoCodecType_HEVC, encoderSpecification: nil,
+            encoderIDOut: nil, supportedPropertiesOut: &found)
+        return result == noErr && (found as? [String: Any])?[kVTCompressionPropertyKey_SpatialAdaptiveQPLevel as String] != nil
+    }()
+
     static func write(
         _ asset: AVAsset, facts: VideoFacts, plan: ShrinkPlan, to url: URL, type: AVFileType, extras: Extras,
         progress: @escaping @Sendable (Double) -> Void
@@ -169,6 +179,7 @@ enum VideoShrinker {
             AVVideoProfileLevelKey: isDeep
                 ? kVTProfileLevel_HEVC_Main10_AutoLevel as String : kVTProfileLevel_HEVC_Main_AutoLevel as String,
         ]
+        if canSpreadEvenly { compression[kVTCompressionPropertyKey_SpatialAdaptiveQPLevel as String] = kVTQPModulationLevel_Disable }
         var settings: [String: Any] = [
             AVVideoCodecKey: AVVideoCodecType.hevc,
             AVVideoWidthKey: plan.width,

@@ -965,7 +965,7 @@ final class ShrinkStateTests: XCTestCase {
 }
 
 final class MatchTests: XCTestCase {
-    private let size = Match.Size(width: 480, height: 270)
+    private let size = Match.Size(width: 960, height: 540)
 
     /// Shapes of every size, like in a real picture, always the same.
     private func picture(seed: Double = 0, change: (Float, Int) -> Float = { value, _ in value }) -> Match.Picture {
@@ -996,7 +996,7 @@ final class MatchTests: XCTestCase {
         let noise = (0..<size.width * size.height).map { _ in Float.random(in: -9...9, using: &random) }
         XCTAssertLessThan(Match.score(original, picture { $0 + noise[$1] }), 0.95)
         XCTAssertLessThan(Match.score(original, picture(seed: 2)), 0.5, "Another picture")
-        XCTAssertEqual(Match.score(original, Match.Picture(size: .init(width: 240, height: 135), values: [])), 0)
+        XCTAssertEqual(Match.score(original, Match.Picture(size: .init(width: 480, height: 270), values: [])), 0)
     }
 
     /// Where there is nothing to see, a copy can't be worse. But a black one instead of a sky is broken.
@@ -1006,10 +1006,10 @@ final class MatchTests: XCTestCase {
         }
         XCTAssertEqual(Match.score(plain(180), plain(181)), 1, accuracy: 0.01)
         XCTAssertLessThan(Match.score(plain(180), plain(16)), 0.5)
-        XCTAssertLessThan(Match.score(picture(), plain(128)), 0.1)
+        XCTAssertLessThan(Match.score(picture(), plain(128)), 0.5)
     }
 
-    /// The weak moments count, not the average.
+    /// Several weak moments count. A single one hardly does.
     func testManyPictures() {
         let original = picture()
         let good = (original, original)
@@ -1017,15 +1017,15 @@ final class MatchTests: XCTestCase {
         XCTAssertEqual(Match.score([good]), 1, accuracy: 0.001)
         XCTAssertEqual(Match.score([]), 0)
         XCTAssertLessThan(Match.score(Array(repeating: good, count: 8) + [bad, bad]), Match.slightlySofter)
-        XCTAssertGreaterThan(Match.score(Array(repeating: good, count: 39) + [bad]), 0.99, "One picture out of many isn't noticed")
+        XCTAssertGreaterThan(Match.score(Array(repeating: good, count: 59) + [bad]), Match.same, "One picture out of many isn't noticed")
     }
 
     /// Every size ends up on the same grid, with every point counted exactly once.
     func testReducing() {
         for (width, height) in [(3840, 2160), (2160, 3840), (1920, 1080), (1440, 1920), (1280, 720), (854, 480), (640, 358)] {
             let grid = Match.grid(width: width, height: height)
-            XCTAssertGreaterThan(min(grid.width, grid.height), 170)
-            XCTAssertLessThan(min(grid.width, grid.height), 410)
+            XCTAssertGreaterThan(min(grid.width, grid.height), 340)
+            XCTAssertLessThan(min(grid.width, grid.height), 730)
             // Brighter from left to right, in both ways a decoder can write it.
             let row = width + 13
             let bytes = (0..<row * height).map { UInt8($0 % row * 200 / row) }
@@ -1038,7 +1038,7 @@ final class MatchTests: XCTestCase {
             }
             XCTAssertEqual(one.values.count, grid.width * grid.height)
             for (a, b) in zip(one.values, two.values) { XCTAssertEqual(a, b, accuracy: 0.01) }
-            let mean = Double(one.values.reduce(0, +)) / Double(one.values.count)
+            let mean = one.values.reduce(0.0) { $0 + Double($1) } / Double(one.values.count)
             let real = (0..<width).reduce(0.0) { $0 + Double($1 * 200 / row) } / Double(width)
             XCTAssertEqual(mean, real, accuracy: 0.05, "\(width) x \(height)")
         }
@@ -1062,14 +1062,14 @@ final class MatchTests: XCTestCase {
     }
 
     func testPromises() {
-        XCTAssertEqual(Look(score: 0.95), .same)
-        XCTAssertEqual(Look(score: 0.82), .slightlySofter)
-        XCTAssertEqual(Look(score: 0.5), .softer)
+        XCTAssertEqual(Look(score: 0.99), .same)
+        XCTAssertEqual(Look(score: 0.973), .slightlySofter)
+        XCTAssertEqual(Look(score: 0.95), .softer)
         XCTAssertGreaterThan(Match.wanted(.best), Match.wanted(.smaller))
         for goal in Goal.allCases {
-            for score in [0.6, 0.8, 0.9, 1] { XCTAssertLessThan(Match.least(goal, tried: score), score) }
+            for score in [0.9, 0.96, 0.975, 1] { XCTAssertLessThan(Match.least(goal, tried: score), score) }
         }
-        XCTAssertGreaterThan(Match.least(.best, tried: 0.99), Match.slightlySofter, "It must not become visibly softer")
+        XCTAssertGreaterThan(Match.least(.best, tried: 0.999), Match.slightlySofter, "It must not become visibly softer")
     }
 }
 

@@ -61,7 +61,7 @@ struct ShrinkPlan: Equatable, Identifiable {
     /// 1080p with 30 frames each second.
     static let usualLoad = 1920.0 * 1080 * 30
     /// Millions of bits each second for that, from hardly any to more than most videos need.
-    static let rungs = [1.6, 2.2, 3.0, 4.0, 5.5, 7.5, 10]
+    static let rungs = [1.1, 1.6, 2.2, 3.0, 4.0, 5.5, 7.5, 10]
     /// Less than this isn't worth a new file.
     static let leastSaving = 0.15
 
