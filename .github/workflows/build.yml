@@ -165,9 +165,6 @@ jobs:
           xcrun simctl addmedia "$UDID" UITests/Media/photo-* UITests/Media/video-*
           xcrun simctl addmedia "$UDID" build/live/IMG_0100.JPG build/live/IMG_0100.MOV
           ONLY=()
-          # Where the app is every now and then, in case something hangs.
-          mkdir -p build/samples
-          (while sleep 15; do for n in PhotoChute assetsd; do P=$(pgrep -x $n | tail -1); test -n "$P" && sample "$P" 1 -mayDie -file "build/samples/$(date -u +%H%M%S)-$n.txt" >/dev/null 2>&1; done; done) &
           for t in ${{ matrix.tests }}; do ONLY+=("-only-testing:PhotoChuteUITests/PhotoChuteUITests/$t"); done
           xcodebuild test-without-building "${ONLY[@]}" \
             -xctestrun build/sim/Build/Products/*.xctestrun \
@@ -178,7 +175,7 @@ jobs:
         if: failure()
         run: |
           mkdir -p build/samples
-          for name in assetsd photolibraryd mediaserverd; do
+          for name in PhotoChute assetsd photolibraryd; do
             P=$(pgrep -x $name | tail -1)
             test -n "$P" && sample "$P" 1 -mayDie -file "build/samples/$name.txt" >/dev/null 2>&1 || true
           done
@@ -189,7 +186,7 @@ jobs:
         run: |
           test -d build/ui.xcresult || exit 0
           xcrun xcresulttool export attachments --path build/ui.xcresult --output-path build/screenshots
-          cp -r build/samples build/screenshots/
+          test ! -d build/samples || cp -r build/samples build/screenshots/
 
       - uses: actions/upload-artifact@v7
         if: always()

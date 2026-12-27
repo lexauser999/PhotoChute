@@ -769,17 +769,21 @@ final class PhotoChuteUITests: XCTestCase {
         let inner = toggle.switches.firstMatch
         if inner.exists { inner.tap() } else { toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap() }
         snapshot("22-switched")
-        // iOS doesn't ask if this simulator allows it already.
+        // iOS can take a while to ask, and doesn't ask at all if this simulator allows it already.
         let allow = springboard.buttons["Allow"].firstMatch
-        if allow.waitForExistence(timeout: 10) {
-            sleep(1)
-            allow.tap()
+        let note = app.staticTexts["remindNote"]
+        let end = Date().addingTimeInterval(60)
+        while Date() < end, !note.exists {
+            if allow.waitForExistence(timeout: 5) {
+                sleep(1)
+                allow.tap()
+                break
+            }
         }
         let isOn = expectation(for: NSPredicate(format: "value == '1'"), evaluatedWith: toggle)
         wait(for: [isOn], timeout: 20)
         // Only there once iOS has accepted it.
-        let note = app.staticTexts["remindNote"]
-        XCTAssertTrue(note.waitForExistence(timeout: 20), springboard.debugDescription + app.debugDescription)
+        XCTAssertTrue(note.waitForExistence(timeout: 30), springboard.debugDescription + app.debugDescription)
         snapshot("22-reminding")
         XCTAssertTrue(note.label.contains("You'll be reminded on"), note.label)
     }
