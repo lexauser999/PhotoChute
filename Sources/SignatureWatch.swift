@@ -13,6 +13,8 @@ final class SignatureWatch: ObservableObject {
     @Published private(set) var note: String?
     /// Only the latest attempt counts.
     private var attempt = 0
+    /// What was answered to the question whether notifications are allowed.
+    private var permission: Bool?
 
     private static let key = "remindsOfEnd"
     private static let ids = ["signature-0", "signature-1"]
@@ -43,17 +45,40 @@ final class SignatureWatch: ObservableObject {
         if isOn {
             // Green alone would look as if it was settled.
             note = "Waiting for iOS to allow notifications…"
-            guard (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])) == true else {
+            let isAllowed = await ask()
+            // Switched off again in the meantime.
+            guard isReminding else { return }
+            guard isAllowed else {
                 isReminding = false
                 note = nil
                 Presenter.alert("Notifications are off for PhotoChute. You can allow them in the Settings app.")
                 return
             }
-            // Switched off again in the meantime.
-            guard isReminding else { return }
         }
         UserDefaults.standard.set(isOn, forKey: Self.key)
         await schedule()
+    }
+
+    /// iOS sometimes loses this request and never shows its question. Asking again after 8 seconds helps then.
+    private func ask() async -> Bool {
+        permission = nil
+        var ticks = 0
+        while permission == nil, isReminding {
+            // The app isn't active while the question is on screen, and a second one would only be in the way.
+            if ticks == 0 || UIApplication.shared.applicationState == .active {
+                if ticks % 32 == 0, ticks < 128 {
+                    Task {
+                        let isGranted = (try? await UNUserNotificationCenter.current()
+                            .requestAuthorization(options: [.alert, .sound])) == true
+                        if permission == nil { permission = isGranted }
+                    }
+                }
+                if ticks == 160 { note = "iOS doesn't answer. Reopen PhotoChute and try again." }
+                ticks += 1
+            }
+            try? await Task.sleep(nanoseconds: 250_000_000)
+        }
+        return permission == true
     }
 
     private func schedule() async {
