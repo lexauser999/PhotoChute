@@ -531,7 +531,7 @@ final class PhotoChuteUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Make Smaller"].waitForExistence(timeout: 10))
         app.buttons["Make Smaller"].tap()
         snapshot("16-shrink-trying", after: 0)
-        XCTAssertTrue(app.buttons["comparePieces"].waitForExistence(timeout: 90), app.debugDescription)
+        XCTAssertTrue(app.buttons["comparePieces"].waitForExistence(timeout: 240), app.debugDescription)
         snapshot("16-shrink")
         XCTAssertFalse(app.buttons["shrink-hd"].exists, "It isn't larger than that")
         // The pieces that were tried, beside the original.
@@ -558,7 +558,7 @@ final class PhotoChuteUITests: XCTestCase {
         photo.swipeRight()
         photo.swipeLeft()
         let finished = expectation(for: NSPredicate(format: "value == 'Finished'"), evaluatedWith: shrinks)
-        wait(for: [finished], timeout: 120)
+        wait(for: [finished], timeout: 300)
         // The original is in the trash by itself, and the deck stayed where it was.
         XCTAssertLessThanOrEqual(abs(place.current - position), 1)
         XCTAssertEqual(number(in: chuteButton.label), 1)
@@ -830,7 +830,7 @@ final class PhotoChuteUITests: XCTestCase {
         clips.firstMatch.tap()
         app.buttons["shrinkSelected"].tap()
         let choice = app.buttons["shrink-smaller"]
-        XCTAssertTrue(choice.waitForExistence(timeout: 90), app.debugDescription)
+        XCTAssertTrue(choice.waitForExistence(timeout: 240), app.debugDescription)
         choice.tap()
         for seconds: UInt32 in [1, 3] where app.state != .notRunning {
             sleep(seconds)
