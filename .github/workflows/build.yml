@@ -115,8 +115,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - group: care
-            tests: test8Backup test8EndOfSignature
+          - group: similar
+            tests: test8EndOfSignature test8SimilarPhotos
+          - group: backup
+            tests: test8Backup
           - group: media
             tests: test4AlbumsAndMedia test5LivePhoto test9EmptyingTheChute
           - group: deck
@@ -127,8 +129,6 @@ jobs:
             tests: test6Insights test7MakingAVideoSmaller
           - group: new
             tests: test8Albums test8LargeText test8SeveralVideos
-          - group: similar
-            tests: test8SimilarPhotos
           # The oldest iOS the app runs on. Only the older machines still have a simulator for it.
           - group: ios18
             os: macos-15
@@ -164,11 +164,18 @@ jobs:
           xcrun simctl bootstatus "$UDID"
           xcrun simctl addmedia "$UDID" UITests/Media/photo-* UITests/Media/video-*
           xcrun simctl addmedia "$UDID" build/live/IMG_0100.JPG build/live/IMG_0100.MOV
+          # A new iPhone is busy with itself at first, and hardly answers apps in that time.
+          uptime
+          for i in $(seq 18); do
+            test "$(sysctl -n vm.loadavg | awk '{print int($2)}')" -lt 12 && break
+            sleep 10
+          done
+          uptime
           # Filming the largest iPhone takes more memory than these machines have, and then iOS hardly answers.
           sed -i '' 's/>screenRecording</>screenshots</' build/sim/Build/Products/*.xctestrun
           ONLY=()
           for t in ${{ matrix.tests }}; do ONLY+=("-only-testing:PhotoChuteUITests/PhotoChuteUITests/$t"); done
-          xcodebuild test-without-building "${ONLY[@]}" \
+          xcodebuild test-without-building "${ONLY[@]}" -collect-test-diagnostics never \
             -xctestrun build/sim/Build/Products/*.xctestrun \
             -destination "id=$UDID" \
             -resultBundlePath build/ui.xcresult
