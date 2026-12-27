@@ -444,7 +444,10 @@ struct ShrinkListView: View {
             VStack(alignment: .leading, spacing: 5) {
                 Text(title(job)).font(.headline.monospacedDigit())
                 Text(text(job)).font(.subheadline.monospacedDigit()).foregroundColor(.subdued)
-                if !job.isOver { ProgressLine(done: job.progress) }
+                if !job.isOver {
+                    ProgressLine(done: job.progress)
+                    SlowNote(phase: job.phase)
+                }
             }
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier(isDone(job) ? "shrinkDone" : "shrinkRow")
@@ -506,6 +509,27 @@ struct ShrinkListView: View {
             let place = isQueued ? "The original is in the trash." : "The original is still in your library."
             return copy == nil ? place : "\(place) Tap to compare."
         case .failed(let text): return text
+        }
+    }
+}
+
+/// iOS sometimes stays silent. Then it helps to know what to do.
+private struct SlowNote: View {
+    let phase: ShrinkJob.Phase
+    @State private var isSlow = false
+
+    var body: some View {
+        ZStack {
+            if isSlow {
+                Text("Still waiting for iOS. If nothing happens, reopen PhotoChute. Your original is untouched.")
+                    .font(.footnote).foregroundColor(.subdued).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .task(id: phase) {
+            isSlow = false
+            guard phase == .loading(nil) || phase == .saving else { return }
+            try? await Task.sleep(nanoseconds: 20_000_000_000)
+            if !Task.isCancelled { isSlow = true }
         }
     }
 }

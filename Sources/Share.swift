@@ -28,7 +28,7 @@ enum ShareExport {
     }
 
     private static func export(_ asset: PHAsset, to place: URL) async throws -> [URL] {
-        let all = PHAssetResource.assetResources(for: asset)
+        let all = await Aside.run { PHAssetResource.assetResources(for: asset) }
         // Edited files are all called FullSizeRender, so the original name is used.
         let original = all.first { $0.type == .photo || $0.type == .video }?.originalFilename ?? "Photo"
         let name = (original as NSString).deletingPathExtension

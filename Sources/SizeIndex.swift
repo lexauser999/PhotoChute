@@ -5,6 +5,10 @@ import Photos
 actor SizeIndex {
     static let shared = SizeIndex()
 
+    /// Asking for sizes makes its caller wait, so it has a thread of its own. See `Aside`.
+    private let queue = DispatchSerialQueue(label: "sizes", qos: .userInitiated)
+    nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
+
     private struct Entry: Codable {
         let modified: Double
         let bytes: Int64

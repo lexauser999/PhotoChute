@@ -306,7 +306,7 @@ final class ShrinkQueue: ObservableObject {
         defer { if let file = loaded.temporary { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) } }
         let facts = loaded.facts
         guard let plan = ShrinkPlan.plan(level, for: facts) else { throw VideoShrinker.Failure.notSmaller }
-        let name = await Task.detached { VideoLibrary.name(of: asset) }.value
+        let name = await Aside.run { VideoLibrary.name(of: asset) }
         guard let type = VideoLibrary.type(of: name) else { throw Problem.unknownType }
         guard VideoLibrary.hasSpace(for: plan.bytes) else { throw Problem.noSpace }
         let file = try VideoLibrary.temporaryFile(name)

@@ -466,7 +466,7 @@ struct FactPills: View {
                 }
                     .task(id: item.id) {
                         let asset = item.asset
-                        let count = await Task.detached { PhotoLibrary.frames(of: asset).count }.value
+                        let count = await Aside.run { PhotoLibrary.frames(of: asset).count }
                         if !Task.isCancelled { frames = (item.id, count) }
                     }
             }

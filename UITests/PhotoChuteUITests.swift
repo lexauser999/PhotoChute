@@ -457,7 +457,11 @@ final class PhotoChuteUITests: XCTestCase {
         // The ring can't be asked about while the sheet is still on its way out.
         sleep(2)
         let finished = expectation(for: NSPredicate(format: "value == 'Finished'"), evaluatedWith: shrinks)
-        wait(for: [finished], timeout: 60)
+        if XCTWaiter().wait(for: [finished], timeout: 60) != .completed {
+            shrinks.tap()
+            snapshot("12-still-stuck", after: 2)
+            XCTFail("Still not finished: " + app.debugDescription)
+        }
         XCTAssertEqual(number(in: chuteButton.label), 1)
         snapshot("12-still-done")
     }
@@ -761,8 +765,10 @@ final class PhotoChuteUITests: XCTestCase {
         snapshot("22-signature")
         let toggle = app.switches["remindToggle"].firstMatch
         XCTAssertEqual(toggle.value as? String, "0")
-        // The middle of a wide switch is its text.
-        toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+        // The middle of the whole row is its text. The switch itself is a part of it.
+        let inner = toggle.switches.firstMatch
+        if inner.exists { inner.tap() } else { toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap() }
+        snapshot("22-switched")
         tapSystemButton(["Allow"])
         let isOn = expectation(for: NSPredicate(format: "value == '1'"), evaluatedWith: toggle)
         wait(for: [isOn], timeout: 20)
@@ -791,7 +797,7 @@ final class PhotoChuteUITests: XCTestCase {
     private func openInsights(_ id: String) {
         app.tabBars.buttons["Insights"].tap()
         let element = app.descendants(matching: .any)[id].firstMatch
-        for _ in 0..<14 where !(element.exists && element.frame.maxY < app.frame.height * 0.8) { app.swipeUp(velocity: .slow) }
+        for _ in 0..<14 where !(element.exists && element.frame.maxY < app.frame.height * 0.86) { app.swipeUp(velocity: .slow) }
         XCTAssertTrue(element.waitForExistence(timeout: 10), app.debugDescription)
         sleep(1)
     }
@@ -1017,9 +1023,13 @@ final class PhotoChuteUITests: XCTestCase {
         XCTAssertTrue(app.buttons["pick-Similar photos"].waitForExistence(timeout: 30), app.debugDescription)
         let row = app.buttons["pick-Similar photos"].frame.midY / app.frame.height
         // Asking whether something off screen can be tapped is an error, so its position is compared.
-        for _ in 0..<4 where !button.exists || button.frame.midX > app.frame.maxX - 30 {
-            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: row))
-            start.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.2, dy: row)))
+        for _ in 0..<8 {
+            let place = button.exists ? button.frame.midX : .infinity
+            if place > 30, place < app.frame.maxX - 30 { break }
+            // On a small iPhone it can end up too far to the left.
+            let (from, to) = place > 30 ? (0.9, 0.2) : (0.4, 0.8)
+            app.coordinate(withNormalizedOffset: CGVector(dx: from, dy: row))
+                .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: to, dy: row)))
         }
         button.tap()
     }

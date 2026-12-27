@@ -201,7 +201,7 @@ struct BurstView: View {
         .task {
             let asset = item.asset
             let calendar = Calendar(identifier: .gregorian)
-            frames = await Task.detached { PhotoLibrary.frames(of: asset) }.value
+            frames = await Aside.run { PhotoLibrary.frames(of: asset) }
                 .sorted { ($0.creationDate ?? .distantPast, $0.localIdentifier) < ($1.creationDate ?? .distantPast, $1.localIdentifier) }
                 .map { Item($0, calendar: calendar) }
         }

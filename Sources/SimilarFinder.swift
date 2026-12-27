@@ -80,8 +80,7 @@ final class SimilarFinder: ObservableObject {
 
 /// Does the looking, one photo at a time and away from the screen.
 private actor SimilarScanner {
-    /// Loading and comparing make their caller wait. On the few threads that Swift shares among everything,
-    /// that can bring the very work they wait for to a standstill.
+    /// Loading and comparing make their caller wait, so they have a thread of their own. See `Aside`.
     private let queue = DispatchSerialQueue(label: "similar", qos: .utility)
     nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
 

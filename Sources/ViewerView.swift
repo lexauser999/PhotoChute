@@ -589,9 +589,9 @@ struct InfoView: View {
         .presentationDetents([.medium, .large])
         .task {
             let asset = item.asset
-            name = await Task.detached {
+            name = await Aside.run {
                 PHAssetResource.assetResources(for: asset).first { $0.type == .photo || $0.type == .video }?.originalFilename
-            }.value
+            }
             bytes = await SizeIndex.shared.sizes(of: [asset])[item.id]
         }
         .task { await videos.look(at: [item]) }

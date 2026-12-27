@@ -34,13 +34,17 @@ final class SignatureWatch: ObservableObject {
     }
 
     func setReminding(_ isOn: Bool) async {
+        // Right away, so the switch doesn't jump back while iOS asks.
+        isReminding = isOn
         if isOn {
             guard (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])) == true else {
+                isReminding = false
                 Presenter.alert("Notifications are off for PhotoChute. You can allow them in the Settings app.")
                 return
             }
+            // Switched off again in the meantime.
+            guard isReminding else { return }
         }
-        isReminding = isOn
         UserDefaults.standard.set(isOn, forKey: Self.key)
         schedule()
     }

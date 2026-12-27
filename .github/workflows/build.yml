@@ -167,7 +167,7 @@ jobs:
           ONLY=()
           if [[ "similar media" = *"${{ matrix.group }}"* ]]; then
             mkdir -p build/samples
-            (while sleep 35; do P=$(pgrep -x PhotoChute | tail -1); test -n "$P" && sample "$P" 1 -mayDie -file "build/samples/$(date +%s).txt" >/dev/null 2>&1; done) &
+            (while sleep 20; do for n in PhotoChute assetsd; do P=$(pgrep -x $n | tail -1); test -n "$P" && sample "$P" 1 -mayDie -file "build/samples/$(date -u +%H%M%S)-$n.txt" >/dev/null 2>&1; done; done) &
           fi
           for t in ${{ matrix.tests }}; do ONLY+=("-only-testing:PhotoChuteUITests/PhotoChuteUITests/$t"); done
           xcodebuild test-without-building "${ONLY[@]}" \
@@ -175,25 +175,22 @@ jobs:
             -destination "id=$UDID" \
             -resultBundlePath build/ui.xcresult
 
-      - name: What hung
+      - name: What iOS was doing
         if: failure()
         run: |
-          # The app's own work, while the tests ran.
-          for f in $(ls build/samples/*.txt 2>/dev/null | tail -2 | head -1); do grep -vE "^ *\+? *[0-9]+ (start|_pthread|thread_start)" "$f" | head -200; done
-          # What iOS uses for the photo library.
-          for name in assetsd photolibraryd; do
+          mkdir -p build/samples
+          for name in assetsd photolibraryd mediaserverd; do
             P=$(pgrep -x $name | tail -1)
-            echo "== $name $P"
-            test -n "$P" && sample "$P" 1 -mayDie -file "build/$name.txt" >/dev/null 2>&1 && head -220 "build/$name.txt" | cut -c1-220 || true
+            test -n "$P" && sample "$P" 1 -mayDie -file "build/samples/$name.txt" >/dev/null 2>&1 || true
           done
-          xcrun simctl spawn "$UDID" launchctl list | grep -iE "document|files|picker|photo|asset" || true
-          xcrun simctl spawn "$UDID" log show --last 8m --style compact --predicate 'process IN {"PhotoChute", "assetsd", "photolibraryd"} AND messageType >= 16' | tail -70 | cut -c1-330
+          xcrun simctl spawn "$UDID" launchctl list | grep -iE "document|files|picker" || true
 
       - name: Export screenshots
         if: always()
         run: |
           test -d build/ui.xcresult || exit 0
           xcrun xcresulttool export attachments --path build/ui.xcresult --output-path build/screenshots
+          if [ "${{ job.status }}" = failure ] && [ -d build/samples ]; then cp -r build/samples build/screenshots/; fi
 
       - uses: actions/upload-artifact@v7
         if: always()

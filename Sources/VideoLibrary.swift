@@ -2,8 +2,79 @@ import AVFoundation
 import ImageIO
 import Photos
 
+/// The photo library answers many questions only after asking another process, and lets its caller wait for that.
+/// On the few threads that Swift shares among everything, this can bring the very work it waits for to a standstill.
+enum Aside {
+    private static let queue = DispatchQueue(label: "library", qos: .userInitiated, attributes: .concurrent)
+
+    static func run<Value: Sendable>(_ work: @escaping @Sendable () -> Value) async -> Value {
+        await withCheckedContinuation { done in queue.async { done.resume(returning: work()) } }
+    }
+}
+
 /// PhotoKit side of making things smaller. Its change block runs on a background queue.
 enum VideoLibrary {
+    /// iOS sometimes never says whether a file was loaded, and goes on loading after it was asked to stop.
+    /// So this stops waiting by itself, when it is cancelled or nothing happened for two minutes.
+    static func load(_ resource: PHAssetResource, to file: URL) async throws {
+        let wait = Wait()
+        let options = PHAssetResourceRequestOptions()
+        options.isNetworkAccessAllowed = true
+        options.progressHandler = { _ in wait.goOn() }
+        let watch = Task {
+            // Counted instead of timed, since the app may have been asleep in between.
+            while !Task.isCancelled {
+                try await Task.sleep(nanoseconds: 5_000_000_000)
+                wait.tick()
+            }
+        }
+        defer { watch.cancel() }
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (done: CheckedContinuation<Void, Error>) in
+                guard wait.begin(done) else { return }
+                PHAssetResourceManager.default().writeData(for: resource, toFile: file, options: options) { wait.finish($0) }
+            }
+        } onCancel: { wait.finish(CancellationError()) }
+    }
+
+    struct NoAnswer: LocalizedError {
+        var errorDescription: String? { "iOS didn't hand over the file. Reopen PhotoChute and try again." }
+    }
+
+    /// Answers exactly once.
+    private final class Wait: @unchecked Sendable {
+        private let lock = NSLock()
+        private var done: CheckedContinuation<Void, Error>?
+        private var isOver = false
+        private var ticks = 0
+
+        /// Returns false if it was cancelled before it began.
+        func begin(_ continuation: CheckedContinuation<Void, Error>) -> Bool {
+            let isLate: Bool = lock.withLock {
+                if !isOver { done = continuation }
+                return isOver
+            }
+            if isLate { continuation.resume(throwing: CancellationError()) }
+            return !isLate
+        }
+
+        func goOn() { lock.withLock { ticks = 0 } }
+
+        func tick() {
+            let isSilent = lock.withLock { ticks += 1; return ticks > 24 }
+            if isSilent { finish(NoAnswer()) }
+        }
+
+        func finish(_ error: Error?) {
+            let waiting: CheckedContinuation<Void, Error>? = lock.withLock {
+                isOver = true
+                defer { done = nil }
+                return done
+            }
+            if let error { waiting?.resume(throwing: error) } else { waiting?.resume() }
+        }
+    }
+
     /// Edits are included. The file is only read, never changed. Nil if it is only in iCloud and may not be loaded.
     static func movie(
         of asset: PHAsset, allowDownload: Bool, isOriginal: Bool = false,
@@ -22,14 +93,12 @@ enum VideoLibrary {
     /// The finished version of a cinematic video, with its blur, as a file of its own. For when iOS only hands over
     /// the one with separate depth. Whoever asks has to delete it.
     static func finishedMovie(of asset: PHAsset) async throws -> AVURLAsset? {
-        let all = await Task.detached { PHAssetResource.assetResources(for: asset) }.value
+        let all = await Aside.run { PHAssetResource.assetResources(for: asset) }
         guard let finished = all.first(where: { $0.type == .fullSizeVideo }) else { return nil }
         guard hasSpace(for: SizeIndex.bytes(of: finished) ?? 0) else { throw CocoaError(.fileWriteOutOfSpace) }
         let file = try temporaryFile(finished.originalFilename)
         do {
-            let options = PHAssetResourceRequestOptions()
-            options.isNetworkAccessAllowed = true
-            try await PHAssetResourceManager.default().writeData(for: finished, toFile: file, options: options)
+            try await load(finished, to: file)
         } catch {
             try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
             throw error
@@ -125,7 +194,7 @@ enum VideoLibrary {
     }
 
     static func traits(of id: String) async -> Traits? {
-        await Task.detached {
+        await Aside.run {
             guard let asset = PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject else { return nil }
             // An edit adds files, and changing it again changes their size.
             let files = PHAssetResource.assetResources(for: asset)
@@ -134,7 +203,7 @@ enum VideoLibrary {
                 date: asset.creationDate, latitude: asset.location?.coordinate.latitude,
                 longitude: asset.location?.coordinate.longitude, seconds: asset.duration,
                 width: asset.pixelWidth, height: asset.pixelHeight, files: files)
-        }.value
+        }
     }
 
     /// Free space on this iPhone, including what iOS clears by itself when it is needed. Nil if iOS doesn't tell.
@@ -162,7 +231,7 @@ enum VideoLibrary {
 
     /// The photo of a Live Photo, with edits if there are any, under its own name.
     static func still(of asset: PHAsset) async throws -> (file: URL, name: String) {
-        let all = await Task.detached { PHAssetResource.assetResources(for: asset) }.value
+        let all = await Aside.run { PHAssetResource.assetResources(for: asset) }
         guard let photo = all.first(where: { $0.type == .fullSizePhoto }) ?? all.first(where: { $0.type == .photo }) else {
             throw CocoaError(.fileNoSuchFile)
         }
@@ -172,9 +241,7 @@ enum VideoLibrary {
             ? original : ((original as NSString).deletingPathExtension as NSString).appendingPathExtension(type) ?? original
         let file = try temporaryFile(name)
         do {
-            let options = PHAssetResourceRequestOptions()
-            options.isNetworkAccessAllowed = true
-            try await PHAssetResourceManager.default().writeData(for: photo, toFile: file, options: options)
+            try await load(photo, to: file)
             // Read back, because the original goes to the trash afterwards.
             guard let source = CGImageSourceCreateWithURL(file as CFURL, nil), CGImageSourceGetStatus(source) == .statusComplete,
                   CGImageSourceCreateThumbnailAtIndex(source, 0, [
@@ -200,25 +267,24 @@ enum VideoLibrary {
     static func parts(
         of assets: [PHAsset], progress: @escaping @Sendable (Int) -> Void = { _ in }
     ) async -> [String: Parts] {
-        let work = Task.detached(priority: .userInitiated) {
-            var found: [String: Parts] = [:]
-            for (index, asset) in assets.enumerated() {
-                if Task.isCancelled { break }
-                autoreleasepool {
-                    let all = PHAssetResource.assetResources(for: asset)
-                    let isVideo = asset.mediaType == .video
-                    let shown = all.first { $0.type == (isVideo ? .fullSizeVideo : .fullSizePhoto) }
-                        ?? all.first { $0.type == (isVideo ? .video : .photo) }
-                    let parts = Parts(
-                        total: all.compactMap(SizeIndex.bytes(of:)).reduce(0, +), shown: shown.flatMap(SizeIndex.bytes(of:)),
-                        isEdited: all.contains { $0.type == .adjustmentData })
-                    if parts.total > 0 { found[asset.localIdentifier] = parts }
-                }
-                if index % 20 == 19 { progress(index + 1) }
-            }
-            return found
+        var found: [String: Parts] = [:]
+        for start in stride(from: 0, to: assets.count, by: 20) where !Task.isCancelled {
+            let some = Array(assets[start..<min(start + 20, assets.count)])
+            let read = await Aside.run { some.map { asset in autoreleasepool { parts(of: asset) } } }
+            for (asset, parts) in zip(some, read) where parts.total > 0 { found[asset.localIdentifier] = parts }
+            progress(start + some.count)
         }
-        return await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+        return found
+    }
+
+    private static func parts(of asset: PHAsset) -> Parts {
+        let all = PHAssetResource.assetResources(for: asset)
+        let isVideo = asset.mediaType == .video
+        let shown = all.first { $0.type == (isVideo ? .fullSizeVideo : .fullSizePhoto) }
+            ?? all.first { $0.type == (isVideo ? .video : .photo) }
+        return Parts(
+            total: all.compactMap(SizeIndex.bytes(of:)).reduce(0, +), shown: shown.flatMap(SizeIndex.bytes(of:)),
+            isEdited: all.contains { $0.type == .adjustmentData })
     }
 
     static func bytes(of file: URL) -> Int64 {
@@ -251,7 +317,7 @@ enum VideoLibrary {
         _ file: URL, as type: PHAssetResourceType, named name: String, like asset: PHAsset, isFavourite: Bool,
         willSave: @escaping @Sendable (String) -> Void
     ) async throws -> String? {
-        let albums = PHAssetCollection.fetchAssetCollectionsContaining(asset, with: .album, options: nil)
+        let albums = await Aside.run { PHAssetCollection.fetchAssetCollectionsContaining(asset, with: .album, options: nil) }
         let created = Created()
         try await PHPhotoLibrary.shared().performChanges {
             let request = PHAssetCreationRequest.forAsset()
@@ -291,7 +357,7 @@ enum VideoLibrary {
 
     /// Empty before iOS 27.
     static func notes(of id: String) async -> Notes {
-        await Task.detached {
+        await Aside.run {
             func value(_ key: String, of object: NSObject) -> Any? {
                 object.responds(to: NSSelectorFromString(key)) ? object.value(forKey: key) : nil
             }
@@ -301,24 +367,22 @@ enum VideoLibrary {
                 caption: details.flatMap { value("caption", of: $0) as? String } ?? "",
                 keywords: details.flatMap { value("keywords", of: $0) as? [String] } ?? [],
                 stars: (value("rating", of: asset) as? NSNumber)?.intValue ?? 0)
-        }.value
+        }
     }
 
     static func write(_ notes: Notes, to id: String) async {
-        await Task.detached {
+        try? await PHPhotoLibrary.shared().performChanges {
             guard let asset = PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject else { return }
-            try? await PHPhotoLibrary.shared().performChanges {
-                let request = PHAssetChangeRequest(for: asset)
-                if !notes.caption.isEmpty, request.responds(to: NSSelectorFromString("setCaption:")) {
-                    request.setValue(notes.caption, forKey: "caption")
-                }
-                if notes.stars != 0, request.responds(to: NSSelectorFromString("setRating:")) {
-                    request.setValue(NSNumber(value: notes.stars), forKey: "rating")
-                }
-                let add = NSSelectorFromString("addKeyword:")
-                if request.responds(to: add) { for word in notes.keywords { request.perform(add, with: word) } }
+            let request = PHAssetChangeRequest(for: asset)
+            if !notes.caption.isEmpty, request.responds(to: NSSelectorFromString("setCaption:")) {
+                request.setValue(notes.caption, forKey: "caption")
             }
-        }.value
+            if notes.stars != 0, request.responds(to: NSSelectorFromString("setRating:")) {
+                request.setValue(NSNumber(value: notes.stars), forKey: "rating")
+            }
+            let add = NSSelectorFromString("addKeyword:")
+            if request.responds(to: add) { for word in notes.keywords { request.perform(add, with: word) } }
+        }
     }
 
     static var canCopyNotes: Bool {
